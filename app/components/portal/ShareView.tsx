@@ -10,7 +10,9 @@ import { EmailButton } from '@/components/ui/EmailButton';
 import { refreshLiveData, useLiveData } from '@/lib/liveData';
 import { days, docKind, docWords, formatDate, formatRange, includesRateCard, includesSiteList, itemLabel, phase } from '@/lib/portal/logic';
 import { PERIOD_LABEL, hasRates, pricedLines, rand, rateTotals } from '@/lib/portal/rates';
-import { artworkSizes, campaignScreens, creativeGroups } from '@/lib/portal/screens';
+import { artworkSizes, campaignScreens, creativeGroups, creativeLabel } from '@/lib/portal/screens';
+import type { CreativeGroup } from '@/lib/portal/screens';
+import { SizeDownloads } from './SizeDownloads';
 import { CreativeGroups, creativeSummary } from './CreativeGroups';
 import { DeckPreview } from './DeckPreview';
 import type { PreviewSlide } from '@/lib/portal/deck';
@@ -228,6 +230,59 @@ function Facts({ facts, max = 6 }: { facts: readonly string[]; max?: number }) {
 }
 
 const btnPrimary = 'inline-flex h-11 items-center rounded-full bg-accent px-5 text-body-sm font-semibold text-fg-on-accent hover:bg-accent-hover';
+/**
+ * The documents (PowerPoint, site list PDF, rate card in Excel) and each
+ * creative's spec sheet and After Effects template, together at the top of
+ * the page. Not printed: the PDF keeps each creative's files on its card.
+ */
+function Downloads({
+  powerPoint,
+  siteList,
+  rateCard,
+  creatives,
+}: {
+  powerPoint: { ready: boolean; failed: boolean; onClick: () => void } | null;
+  siteList: (() => void) | null;
+  rateCard: { busy: boolean; priced: boolean; onClick: () => void } | null;
+  creatives: readonly CreativeGroup[];
+}) {
+  const withFiles = creatives.map((g, i) => ({ g, n: i + 1 })).filter(({ g }) => g.files.length);
+  if (!powerPoint && !siteList && !rateCard && !withFiles.length) return null;
+  return (
+    <section className="flex flex-col gap-4 rounded-3xl bg-bg p-5 sm:p-6 print:hidden" aria-labelledby="downloads-title">
+      <h2 id="downloads-title" className="text-body-lg font-semibold text-fg">Downloads</h2>
+      {powerPoint || siteList || rateCard ? (
+        <div className="flex flex-wrap gap-2">
+          {powerPoint ? (
+            <button type="button" disabled={!powerPoint.ready} onClick={powerPoint.onClick} className={`${btnSecondary} disabled:opacity-60`}>
+              {powerPoint.ready ? 'Proposal (PowerPoint)' : powerPoint.failed ? 'PowerPoint unavailable' : 'Preparing PowerPoint…'}
+            </button>
+          ) : null}
+          {siteList ? <button type="button" onClick={siteList} className={btnSecondary}>Site list (PDF)</button> : null}
+          {rateCard ? (
+            <button type="button" disabled={rateCard.busy || !rateCard.priced} title={rateCard.priced ? '' : 'No prices yet'} onClick={rateCard.onClick} className={`${btnSecondary} disabled:opacity-60`}>
+              {rateCard.busy ? 'Preparing Excel…' : 'Rate card (Excel)'}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {withFiles.length ? (
+        <div className="flex flex-col gap-3 border-t border-border pt-4">
+          <span className="text-label-md font-semibold uppercase text-fg-subtle">Spec sheets and templates</span>
+          <ul className="flex flex-col gap-3">
+            {withFiles.map(({ g, n }) => (
+              <li key={g.key} className="flex flex-col gap-1 sm:flex-row sm:items-start sm:gap-4">
+                <span className="shrink-0 text-body-sm font-semibold text-fg sm:w-64">Creative {n} · {creativeLabel(g)}</span>
+                <SizeDownloads files={g.files} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 const btnSecondary = 'inline-flex h-11 items-center rounded-full border border-border-strong bg-bg px-5 text-body-sm font-semibold text-fg hover:border-fg';
 const btnSmall = 'inline-flex h-9 shrink-0 items-center rounded-full border px-3 text-body-sm font-semibold';
 
@@ -495,24 +550,9 @@ function Booking({ p, shareKey, changesPending = false, reload }: { p: SharedPro
           <Image src={withBasePath('/brand/logo-navy.svg')} alt="" aria-hidden="true" width={140} height={29} className="hidden h-[26px] w-auto print:block" />
           <div className="flex items-center gap-3">
             <span className="text-body-sm text-brand-on-surface-muted print:text-fg-muted">Sent {formatDate(p.at.slice(0, 10))}</span>
-            {isProposal ? (
-              <button type="button" disabled={!deck} onClick={() => void downloadPowerPoint()} className="h-10 rounded-full border border-white/25 px-4 text-body-sm font-semibold hover:bg-white/10 disabled:opacity-60 print:hidden">
-                {deck ? 'Download PowerPoint' : deckState === 'failed' ? 'PowerPoint unavailable' : 'Preparing PowerPoint…'}
-              </button>
-            ) : null}
             {partOfProposal ? (
               <a href={partUrl(null)} className="flex h-10 items-center rounded-full border border-white/25 px-4 text-body-sm font-semibold hover:bg-white/10 print:hidden">← The proposal</a>
             ) : null}
-            {isRateCard ? (
-              <button type="button" disabled={excelBusy || !hasRates(p)} title={hasRates(p) ? '' : 'No prices yet'} onClick={() => void downloadExcel()} className="h-10 rounded-full border border-white/25 px-4 text-body-sm font-semibold hover:bg-white/10 disabled:opacity-60 print:hidden">
-                {excelBusy ? 'Preparing Excel…' : 'Download Excel'}
-              </button>
-            ) : null}
-            {isProposal || isRateCard ? null : (
-              <button type="button" onClick={() => window.print()} className="h-10 rounded-full border border-white/25 px-4 text-body-sm font-semibold hover:bg-white/10 print:hidden">
-                Download PDF
-              </button>
-            )}
           </div>
         </div>
       </header>
@@ -596,6 +636,14 @@ function Booking({ p, shareKey, changesPending = false, reload }: { p: SharedPro
           ) : null}
         </section>
 
+        {/* ---- Every download in one place, at the top ---- */}
+        <Downloads
+          powerPoint={isProposal ? { ready: Boolean(deck), failed: deckState === 'failed', onClick: () => void downloadPowerPoint() } : null}
+          siteList={isProposal ? (withSiteList ? () => window.open(partUrl('sitelist', true), '_blank', 'noopener') : null) : isRateCard ? null : () => window.print()}
+          rateCard={(isRateCard || (isProposal && withRateCard)) ? { busy: excelBusy, priced: hasRates(p), onClick: () => void downloadExcel() } : null}
+          creatives={(!isProposal && !isRateCard) || (isProposal && withSiteList) ? creatives : []}
+        />
+
         {/* ---- A proposal: its presentation, slide by slide ---- */}
         {isProposal && deckState !== 'failed' ? (
           <section className="flex flex-col gap-4" aria-labelledby="deck-title">
@@ -658,11 +706,6 @@ function Booking({ p, shareKey, changesPending = false, reload }: { p: SharedPro
         {isProposal && withRateCard ? (
           <section className="flex flex-col gap-3" aria-label="Rate card">
             {hasRates(p) ? <Investment p={p} title="Rate card" /> : <p className="rounded-3xl bg-bg p-6 text-center text-body-md text-fg-muted">The prices aren’t on the rate card yet. {first} will send them shortly.</p>}
-            {hasRates(p) ? (
-              <button type="button" disabled={excelBusy} onClick={() => void downloadExcel()} className={`${btnSecondary} self-start print:hidden`}>
-                {excelBusy ? 'Preparing Excel…' : 'Download rate card (Excel)'}
-              </button>
-            ) : null}
           </section>
         ) : null}
 
@@ -670,19 +713,14 @@ function Booking({ p, shareKey, changesPending = false, reload }: { p: SharedPro
         {(!isProposal && !isRateCard) || (isProposal && withSiteList) ? (
         <section className="flex flex-col gap-4" aria-labelledby="supply-title">
           <div className="flex flex-col gap-1">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 id="supply-title" className="text-display-sm text-fg">{isProposal ? 'Site list: what you need to supply' : 'What you need to supply'}</h2>
-              {isProposal ? (
-                <a href="#" onClick={(e) => { e.preventDefault(); window.open(partUrl('sitelist', true), '_blank', 'noopener'); }} className={`${btnSecondary} print:hidden`}>Download site list (PDF)</a>
-              ) : null}
-            </div>
+            <h2 id="supply-title" className="text-display-sm text-fg">{isProposal ? 'Site list: what you need to supply' : 'What you need to supply'}</h2>
             <p className="max-w-prose text-body-md text-fg">{creativeSummary(creatives, unitWord, 'client')}</p>
             <p className="text-body-sm text-fg-muted">
-              One video or still per creative{edits.start ? `, before ${formatDate(edits.start)}` : ''}, built in its After Effects template; the spec sheet has the file types and safe areas.
+              One video or still per creative{edits.start ? `, before ${formatDate(edits.start)}` : ''}, built in its After Effects template (under Downloads above); the spec sheet has the file types and safe areas.
               The approval covers the whole list ({lines.length} {lines.length === 1 ? unitWord : `${unitWord}s`}).
             </p>
           </div>
-          {lines.length ? <CreativeGroups groups={creatives} start={edits.start} end={edits.end} audience="client" /> : <p className="rounded-3xl border border-dashed border-border-strong p-6 text-center text-body-md text-fg-muted">No sites yet.</p>}
+          {lines.length ? <CreativeGroups groups={creatives} start={edits.start} end={edits.end} audience="client" filesOnPaperOnly /> : <p className="rounded-3xl border border-dashed border-border-strong p-6 text-center text-body-md text-fg-muted">No sites yet.</p>}
         </section>
         ) : null}
 
