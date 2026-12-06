@@ -233,7 +233,8 @@ const btnPrimary = 'inline-flex h-11 items-center rounded-full bg-accent px-5 te
 /**
  * The documents (PowerPoint, site list PDF, rate card in Excel) and each
  * creative's spec sheet and After Effects template, together at the top of
- * the page. Not printed: the PDF keeps each creative's files on its card.
+ * the page. The PDF shows it too (without the document buttons, which only
+ * work on the page), so the PDF matches the page.
  */
 function Downloads({
   powerPoint,
@@ -246,13 +247,13 @@ function Downloads({
   rateCard: { busy: boolean; priced: boolean; onClick: () => void } | null;
   creatives: readonly CreativeGroup[];
 }) {
-  const withFiles = creatives.map((g, i) => ({ g, n: i + 1 })).filter(({ g }) => g.files.length);
-  if (!powerPoint && !siteList && !rateCard && !withFiles.length) return null;
+  const docs = Boolean(powerPoint || siteList || rateCard);
+  if (!docs && !creatives.length) return null;
   return (
-    <section className="flex flex-col gap-4 rounded-3xl bg-bg p-5 sm:p-6 print:hidden" aria-labelledby="downloads-title">
+    <section className={`flex flex-col gap-4 rounded-3xl bg-bg p-5 sm:p-6 print:break-inside-avoid print:border print:border-border ${creatives.length ? '' : 'print:hidden'}`} aria-labelledby="downloads-title">
       <h2 id="downloads-title" className="text-body-lg font-semibold text-fg">Downloads</h2>
-      {powerPoint || siteList || rateCard ? (
-        <div className="flex flex-wrap gap-2">
+      {docs ? (
+        <div className="flex flex-wrap gap-2 print:hidden">
           {powerPoint ? (
             <button type="button" disabled={!powerPoint.ready} onClick={powerPoint.onClick} className={`${btnSecondary} disabled:opacity-60`}>
               {powerPoint.ready ? 'Proposal (PowerPoint)' : powerPoint.failed ? 'PowerPoint unavailable' : 'Preparing PowerPoint…'}
@@ -266,14 +267,16 @@ function Downloads({
           ) : null}
         </div>
       ) : null}
-      {withFiles.length ? (
-        <div className="flex flex-col gap-3 border-t border-border pt-4">
+      {creatives.length ? (
+        <div className={`flex flex-col gap-3 ${docs ? 'border-t border-border pt-4 print:border-0 print:pt-0' : ''}`}>
           <span className="text-label-md font-semibold uppercase text-fg-subtle">Spec sheets and templates</span>
           <ul className="flex flex-col gap-3">
-            {withFiles.map(({ g, n }) => (
-              <li key={g.key} className="flex flex-col gap-1 sm:flex-row sm:items-start sm:gap-4">
-                <span className="shrink-0 text-body-sm font-semibold text-fg sm:w-64">Creative {n} · {creativeLabel(g)}</span>
-                <SizeDownloads files={g.files} />
+            {creatives.map((g, i) => (
+              <li key={g.key} className="flex flex-col gap-1 sm:flex-row sm:items-start sm:gap-4 print:flex-row print:gap-4">
+                <span className="shrink-0 text-body-sm font-semibold text-fg sm:w-72 print:w-72">Creative {i + 1} · {creativeLabel(g)}</span>
+                {g.files.length ? <SizeDownloads files={g.files} /> : (
+                  <span className="text-body-sm text-fg-muted">{g.width ? 'Primedia will send the spec sheet and template.' : 'Primedia will confirm the size, then send the spec sheet and template.'}</span>
+                )}
               </li>
             ))}
           </ul>
@@ -720,7 +723,7 @@ function Booking({ p, shareKey, changesPending = false, reload }: { p: SharedPro
               The approval covers the whole list ({lines.length} {lines.length === 1 ? unitWord : `${unitWord}s`}).
             </p>
           </div>
-          {lines.length ? <CreativeGroups groups={creatives} start={edits.start} end={edits.end} audience="client" filesOnPaperOnly /> : <p className="rounded-3xl border border-dashed border-border-strong p-6 text-center text-body-md text-fg-muted">No sites yet.</p>}
+          {lines.length ? <CreativeGroups groups={creatives} start={edits.start} end={edits.end} audience="client" hideFiles /> : <p className="rounded-3xl border border-dashed border-border-strong p-6 text-center text-body-md text-fg-muted">No sites yet.</p>}
         </section>
         ) : null}
 

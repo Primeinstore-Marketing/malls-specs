@@ -43,7 +43,7 @@ export function CreativeGroups({
   end,
   audience,
   onRemove,
-  filesOnPaperOnly = false,
+  hideFiles = false,
 }: {
   groups: readonly CreativeGroup[];
   start: string | null;
@@ -51,8 +51,8 @@ export function CreativeGroups({
   audience: 'client' | 'sales';
   /** Sales, while the proposal can change: remove a line. */
   onRemove?: (itemId: string) => void;
-  /** The page lists the files at the top (Downloads); the cards show them only when printed. */
-  filesOnPaperOnly?: boolean;
+  /** The page lists each creative's files at the top (Downloads), so the cards leave them out. */
+  hideFiles?: boolean;
 }) {
   const unit = groups.some((g) => g.lines.some((l) => l.screen.site)) ? 'site' : 'screen';
 
@@ -74,7 +74,7 @@ export function CreativeGroups({
                     {audience === 'sales' ? 'Not screens on the site yet: check the size and details before sending.' : 'Primedia will confirm the artwork size for these sites.'}
                   </span>
                 ) : null}
-                {g.files.length ? <div className={`pt-1 ${filesOnPaperOnly ? 'hidden print:block' : ''}`}><SizeDownloads files={g.files} /></div> : null}
+                {g.files.length && !hideFiles ? <div className="pt-1"><SizeDownloads files={g.files} /></div> : null}
               </div>
             </div>
             <div className="overflow-x-auto border-t border-border">

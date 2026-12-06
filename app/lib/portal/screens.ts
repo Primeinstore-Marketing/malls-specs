@@ -217,7 +217,7 @@ export interface ArtworkSize {
   readonly screens: number;
   readonly sheet: Asset | null;
   readonly specId: string | null;
-  /** Each distinct spec at this size, with its own sheet and template (malls' templates differ). */
+  /** The one spec sheet and template for this size (empty when none). */
   readonly files: readonly SizeFiles[];
 }
 
@@ -229,29 +229,33 @@ export interface SizeFiles {
   readonly template: Asset | null;
 }
 
-/** Where a spec is used, e.g. "Cresta · Food Court". */
-function filesLabel(s: BookedScreen): string {
-  return s.specTitle && s.specTitle !== s.mallName ? `${s.mallName} · ${s.specTitle}` : s.mallName;
-}
-
-/** The files themselves: two specs that share the same sheet and template need only one line. */
+/** The files themselves: two specs that share the same sheet and template are one set. */
 const filesKey = (sheet: Asset | null, template: Asset | null) => `${sheet?.storageKey ?? ''}|${template?.storageKey ?? ''}`;
 
 /**
- * Adds a screen's spec sheet and template to a size's list. Specs whose files
- * are the same are listed once; their places are joined in the label.
+ * One spec sheet and one After Effects template for every screen of one
+ * pixel size: a creative is one file, so it gets one set. Of the specs at
+ * that size, the set used by the most screens wins (a set with both a sheet
+ * and a template before one without).
  */
-function addFiles(files: SizeFiles[], s: BookedScreen): void {
-  if (!s.specId || !(s.sheet || s.template)) return;
-  const key = filesKey(s.sheet, s.template);
-  const at = files.findIndex((f) => f.specId === s.specId || filesKey(f.sheet, f.template) === key);
-  if (at < 0) files.push({ specId: s.specId, label: filesLabel(s), sheet: s.sheet, template: s.template });
-  else if (!files[at].label.split(', ').some((part) => part === s.mallName || part.startsWith(`${s.mallName} · `))) files[at] = { ...files[at], label: `${files[at].label}, ${filesLabel(s)}` };
+function filesFor(screens: readonly BookedScreen[]): SizeFiles[] {
+  const sets = new Map<string, { f: SizeFiles; n: number }>();
+  for (const s of screens) {
+    if (!s.specId || !(s.sheet || s.template)) continue;
+    const key = filesKey(s.sheet, s.template);
+    const cur = sets.get(key);
+    if (cur) cur.n += s.qty;
+    else sets.set(key, { f: { specId: s.specId, label: s.mallName, sheet: s.sheet, template: s.template }, n: s.qty });
+  }
+  const complete = (f: SizeFiles) => Number(Boolean(f.sheet)) + Number(Boolean(f.template));
+  const best = [...sets.values()].sort((a, b) => complete(b.f) - complete(a.f) || b.n - a.n)[0];
+  return best ? [best.f] : [];
 }
 
 /** The distinct artwork sizes a campaign needs, most screens first. */
 export function artworkSizes(screens: readonly BookedScreen[]): { sizes: ArtworkSize[]; unknown: number } {
   const map = new Map<string, ArtworkSize>();
+  const sizeScreens = new Map<string, BookedScreen[]>();
   let unknown = 0;
   for (const s of screens) {
     if (!s.width || !s.height) {
@@ -260,10 +264,10 @@ export function artworkSizes(screens: readonly BookedScreen[]): { sizes: Artwork
     }
     const key = `${s.width}x${s.height}`;
     const cur = map.get(key);
-    const files = [...(cur?.files ?? [])];
-    addFiles(files, s);
+    const same = [...(cur ? sizeScreens.get(key) ?? [] : []), s];
+    sizeScreens.set(key, same);
     map.set(key, {
-      files,
+      files: filesFor(same),
       width: s.width,
       height: s.height,
       orientation: s.orientation,
@@ -296,7 +300,7 @@ export interface CreativeGroup {
   readonly ratio: string | null;
   /** For groups whose size isn't known: what the sites have in common, e.g. "MAPP sites". */
   readonly kind: string | null;
-  /** Templates and spec sheets for this creative (one per distinct spec). */
+  /** The one spec sheet and template for this creative (empty when none). */
   readonly files: readonly SizeFiles[];
   /** The lines this creative runs on. */
   readonly lines: readonly { readonly item: CampaignItem; readonly screen: BookedScreen }[];
@@ -328,8 +332,7 @@ export function creativeGroups(items: readonly CampaignItem[], screens: readonly
   }
   return [...groups.values()]
     .map(({ g, lines }) => {
-      const files: SizeFiles[] = [];
-      for (const { screen: s } of lines) addFiles(files, s);
+      const files = g.width ? filesFor(lines.map((l) => l.screen)) : [];
       return { ...g, files, lines, count: lines.reduce((n, l) => n + l.screen.qty, 0), malls: new Set(lines.map((l) => l.screen.mallName)).size };
     })
     .sort((a, b) => Number(a.width === null) - Number(b.width === null) || b.count - a.count);
