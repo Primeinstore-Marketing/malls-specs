@@ -3,6 +3,7 @@
 import Image from 'next/image';
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { withBasePath } from '@/lib/basePath';
 import { api } from '@/lib/api';
 import { isCleared, packagePhotos } from '@/lib/insights';
@@ -241,17 +242,21 @@ function Downloads({
   siteList,
   rateCard,
   creatives,
+  supply,
 }: {
   powerPoint: { ready: boolean; failed: boolean; onClick: () => void } | null;
   siteList: (() => void) | null;
   rateCard: { busy: boolean; priced: boolean; onClick: () => void } | null;
   creatives: readonly CreativeGroup[];
+  /** What the client supplies: heads the panel when there's a site list. */
+  supply: ReactNode;
 }) {
   const docs = Boolean(powerPoint || siteList || rateCard);
   if (!docs && !creatives.length) return null;
   return (
-    <section className={`flex flex-col gap-4 rounded-3xl bg-bg p-5 sm:p-6 print:break-inside-avoid print:border print:border-border ${creatives.length ? '' : 'print:hidden'}`} aria-labelledby="downloads-title">
-      <h2 id="downloads-title" className="text-body-lg font-semibold text-fg">Downloads</h2>
+    <section className={`flex flex-col gap-4 rounded-3xl bg-bg p-5 sm:p-6 print:border print:border-border ${creatives.length ? '' : 'print:hidden'}`} aria-labelledby="downloads-title">
+      {supply}
+      <h2 id="downloads-title" className={`text-body-lg font-semibold text-fg ${supply ? 'border-t border-border pt-4' : ''}`}>Downloads</h2>
       {docs ? (
         <div className="flex flex-wrap gap-2 print:hidden">
           {powerPoint ? (
@@ -272,7 +277,7 @@ function Downloads({
           <span className="text-label-md font-semibold uppercase text-fg-subtle">Spec sheets and templates</span>
           <ul className="flex flex-col gap-3">
             {creatives.map((g, i) => (
-              <li key={g.key} className="flex flex-col gap-1 sm:flex-row sm:items-start sm:gap-4 print:flex-row print:gap-4">
+              <li key={g.key} className="flex flex-col gap-1 sm:flex-row sm:items-start sm:gap-4 print:break-inside-avoid print:flex-row print:gap-4">
                 <span className="shrink-0 text-body-sm font-semibold text-fg sm:w-72 print:w-72">Creative {i + 1} · {creativeLabel(g)}</span>
                 {g.files.length ? <SizeDownloads files={g.files} /> : (
                   <span className="text-body-sm text-fg-muted">{g.width ? 'Primedia will send the spec sheet and template.' : 'Primedia will confirm the size, then send the spec sheet and template.'}</span>
@@ -645,6 +650,16 @@ function Booking({ p, shareKey, changesPending = false, reload }: { p: SharedPro
           siteList={isProposal ? (withSiteList ? () => window.open(partUrl('sitelist', true), '_blank', 'noopener') : null) : isRateCard ? null : () => window.print()}
           rateCard={(isRateCard || (isProposal && withRateCard)) ? { busy: excelBusy, priced: hasRates(p), onClick: () => void downloadExcel() } : null}
           creatives={(!isProposal && !isRateCard) || (isProposal && withSiteList) ? creatives : []}
+          supply={(!isProposal && !isRateCard) || (isProposal && withSiteList) ? (
+            <div className="flex flex-col gap-1">
+              <h2 className="text-display-sm text-fg">What you need to supply</h2>
+              <p className="max-w-prose text-body-md text-fg">{creativeSummary(creatives, unitWord, 'client')}</p>
+              <p className="text-body-sm text-fg-muted">
+                One video or still per creative{edits.start ? `, before ${formatDate(edits.start)}` : ''}, built in its After Effects template (below); the spec sheet has the file types and safe areas.
+                The approval covers the whole list ({lines.length} {lines.length === 1 ? unitWord : `${unitWord}s`}).
+              </p>
+            </div>
+          ) : null}
         />
 
         {/* ---- A proposal: its presentation, slide by slide ---- */}
@@ -715,14 +730,7 @@ function Booking({ p, shareKey, changesPending = false, reload }: { p: SharedPro
         {/* ---- A site list (or a proposal's site list): what to supply, grouped by creative ---- */}
         {(!isProposal && !isRateCard) || (isProposal && withSiteList) ? (
         <section className="flex flex-col gap-4" aria-labelledby="supply-title">
-          <div className="flex flex-col gap-1">
-            <h2 id="supply-title" className="text-display-sm text-fg">{isProposal ? 'Site list: what you need to supply' : 'What you need to supply'}</h2>
-            <p className="max-w-prose text-body-md text-fg">{creativeSummary(creatives, unitWord, 'client')}</p>
-            <p className="text-body-sm text-fg-muted">
-              One video or still per creative{edits.start ? `, before ${formatDate(edits.start)}` : ''}, built in its After Effects template (under Downloads above); the spec sheet has the file types and safe areas.
-              The approval covers the whole list ({lines.length} {lines.length === 1 ? unitWord : `${unitWord}s`}).
-            </p>
-          </div>
+          <h2 id="supply-title" className="text-display-sm text-fg">Site list</h2>
           {lines.length ? <CreativeGroups groups={creatives} start={edits.start} end={edits.end} audience="client" hideFiles /> : <p className="rounded-3xl border border-dashed border-border-strong p-6 text-center text-body-md text-fg-muted">No sites yet.</p>}
         </section>
         ) : null}
