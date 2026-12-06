@@ -1,6 +1,5 @@
 'use client';
 
-import { useState } from 'react';
 import { formatRange } from '@/lib/portal/logic';
 import { creativeLabel } from '@/lib/portal/screens';
 import type { CreativeGroup } from '@/lib/portal/screens';
@@ -35,8 +34,8 @@ export function creativeSummary(groups: readonly CreativeGroup[], unit: 'site' |
 /**
  * The site list grouped by the creative it needs: one card per artwork size
  * (or, while a size isn't known, per kind of site), with its templates and
- * spec sheets, and its sites folded underneath. Long lists become a handful
- * of groups to check. Printing shows every site.
+ * spec sheets (listed once when its specs share the same files), and its
+ * sites underneath.
  */
 export function CreativeGroups({
   groups,
@@ -52,22 +51,13 @@ export function CreativeGroups({
   /** Sales, while the proposal can change: remove a line. */
   onRemove?: (itemId: string) => void;
 }) {
-  const [open, setOpen] = useState<Set<string>>(() => new Set(groups.length === 1 ? [groups[0].key] : []));
-  const toggle = (key: string) => setOpen((cur) => {
-    const next = new Set(cur);
-    if (next.has(key)) next.delete(key);
-    else next.add(key);
-    return next;
-  });
   const unit = groups.some((g) => g.lines.some((l) => l.screen.site)) ? 'site' : 'screen';
 
   return (
     <ol className="flex flex-col gap-3">
-      {groups.map((g, gi) => {
-        const isOpen = open.has(g.key);
-        return (
-          <li key={g.key} className={`overflow-hidden rounded-3xl border bg-bg print:break-inside-avoid ${g.width ? 'border-border' : 'border-dashed border-border-strong'}`}>
-            <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-start">
+      {groups.map((g, gi) => (
+          <li key={g.key} className={`overflow-hidden rounded-3xl border bg-bg ${g.width ? 'border-border' : 'border-dashed border-border-strong'}`}>
+            <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-start print:break-inside-avoid print:break-after-avoid">
               <div className="flex h-16 w-20 shrink-0 items-center justify-center"><Shape w={g.width} h={g.height} size={64} /></div>
               <div className="flex min-w-0 flex-1 flex-col gap-1">
                 <span className="text-label-md font-semibold uppercase text-fg-subtle">Creative {gi + 1}</span>
@@ -83,16 +73,8 @@ export function CreativeGroups({
                 ) : null}
                 {g.files.length ? <div className="pt-1"><SizeDownloads files={g.files} /></div> : null}
               </div>
-              <button
-                type="button"
-                onClick={() => toggle(g.key)}
-                aria-expanded={isOpen}
-                className="inline-flex h-10 shrink-0 items-center self-start rounded-full border border-border-strong px-4 text-body-sm font-semibold text-fg hover:border-fg print:hidden"
-              >
-                {isOpen ? 'Hide' : 'Show'} the {plural(g.lines.length, unit)}
-              </button>
             </div>
-            <div className={`${isOpen ? '' : 'hidden'} overflow-x-auto border-t border-border print:block`}>
+            <div className="overflow-x-auto border-t border-border">
               <table className="w-full min-w-[620px] border-collapse text-left text-body-sm">
                 <thead>
                   <tr className="bg-bg-subtle text-label-md uppercase text-fg-subtle">
@@ -106,7 +88,7 @@ export function CreativeGroups({
                 </thead>
                 <tbody>
                   {g.lines.map(({ item, screen: x }, i) => (
-                    <tr key={`${item.id}-${i}`} className="border-t border-border align-top">
+                    <tr key={`${item.id}-${i}`} className="border-t border-border align-top print:break-inside-avoid">
                       <td className="px-4 py-2 tabular-nums text-fg-muted">{x.site?.no ?? i + 1}</td>
                       <td className="whitespace-nowrap px-3 py-2 font-medium text-fg">{x.mallName}</td>
                       <td className="px-3 py-2 text-fg">{x.title}{x.qty > 1 ? ` × ${x.qty}` : ''}</td>
@@ -123,8 +105,7 @@ export function CreativeGroups({
               </table>
             </div>
           </li>
-        );
-      })}
+      ))}
     </ol>
   );
 }

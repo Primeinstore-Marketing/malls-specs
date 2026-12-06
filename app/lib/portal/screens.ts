@@ -229,6 +229,26 @@ export interface SizeFiles {
   readonly template: Asset | null;
 }
 
+/** Where a spec is used, e.g. "Cresta · Food Court". */
+function filesLabel(s: BookedScreen): string {
+  return s.specTitle && s.specTitle !== s.mallName ? `${s.mallName} · ${s.specTitle}` : s.mallName;
+}
+
+/** The files themselves: two specs that share the same sheet and template need only one line. */
+const filesKey = (sheet: Asset | null, template: Asset | null) => `${sheet?.storageKey ?? ''}|${template?.storageKey ?? ''}`;
+
+/**
+ * Adds a screen's spec sheet and template to a size's list. Specs whose files
+ * are the same are listed once; their places are joined in the label.
+ */
+function addFiles(files: SizeFiles[], s: BookedScreen): void {
+  if (!s.specId || !(s.sheet || s.template)) return;
+  const key = filesKey(s.sheet, s.template);
+  const at = files.findIndex((f) => f.specId === s.specId || filesKey(f.sheet, f.template) === key);
+  if (at < 0) files.push({ specId: s.specId, label: filesLabel(s), sheet: s.sheet, template: s.template });
+  else if (!files[at].label.split(', ').some((part) => part === s.mallName || part.startsWith(`${s.mallName} · `))) files[at] = { ...files[at], label: `${files[at].label}, ${filesLabel(s)}` };
+}
+
 /** The distinct artwork sizes a campaign needs, most screens first. */
 export function artworkSizes(screens: readonly BookedScreen[]): { sizes: ArtworkSize[]; unknown: number } {
   const map = new Map<string, ArtworkSize>();
@@ -241,12 +261,7 @@ export function artworkSizes(screens: readonly BookedScreen[]): { sizes: Artwork
     const key = `${s.width}x${s.height}`;
     const cur = map.get(key);
     const files = [...(cur?.files ?? [])];
-    if (s.specId && !files.some((f) => f.specId === s.specId) && (s.sheet || s.template)) {
-      files.push({ specId: s.specId, label: s.specTitle && s.specTitle !== s.mallName ? `${s.mallName} · ${s.specTitle}` : s.mallName, sheet: s.sheet, template: s.template });
-    } else if (s.specId) {
-      const i = files.findIndex((f) => f.specId === s.specId);
-      if (i >= 0 && !files[i].label.includes(s.mallName)) files[i] = { ...files[i], label: `${files[i].label}, ${s.mallName}` };
-    }
+    addFiles(files, s);
     map.set(key, {
       files,
       width: s.width,
@@ -314,12 +329,7 @@ export function creativeGroups(items: readonly CampaignItem[], screens: readonly
   return [...groups.values()]
     .map(({ g, lines }) => {
       const files: SizeFiles[] = [];
-      for (const { screen: s } of lines) {
-        if (!s.specId || !(s.sheet || s.template)) continue;
-        const at = files.findIndex((f) => f.specId === s.specId);
-        if (at < 0) files.push({ specId: s.specId, label: s.specTitle && s.specTitle !== s.mallName ? `${s.mallName} · ${s.specTitle}` : s.mallName, sheet: s.sheet, template: s.template });
-        else if (!files[at].label.includes(s.mallName)) files[at] = { ...files[at], label: `${files[at].label}, ${s.mallName}` };
-      }
+      for (const { screen: s } of lines) addFiles(files, s);
       return { ...g, files, lines, count: lines.reduce((n, l) => n + l.screen.qty, 0), malls: new Set(lines.map((l) => l.screen.mallName)).size };
     })
     .sort((a, b) => Number(a.width === null) - Number(b.width === null) || b.count - a.count);

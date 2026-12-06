@@ -679,7 +679,7 @@ function Booking({ p, shareKey, changesPending = false, reload }: { p: SharedPro
             <p className="max-w-prose text-body-md text-fg">{creativeSummary(creatives, unitWord, 'client')}</p>
             <p className="text-body-sm text-fg-muted">
               One video or still per creative{edits.start ? `, before ${formatDate(edits.start)}` : ''}, built in its After Effects template; the spec sheet has the file types and safe areas.
-              Open a creative to see its {unitWord}s. The approval covers the whole list ({lines.length} {lines.length === 1 ? unitWord : `${unitWord}s`}).
+              The approval covers the whole list ({lines.length} {lines.length === 1 ? unitWord : `${unitWord}s`}).
             </p>
           </div>
           {lines.length ? <CreativeGroups groups={creatives} start={edits.start} end={edits.end} audience="client" /> : <p className="rounded-3xl border border-dashed border-border-strong p-6 text-center text-body-md text-fg-muted">No sites yet.</p>}
