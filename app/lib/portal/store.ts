@@ -5,7 +5,7 @@ import { api, ApiError } from '@/lib/api';
 import { SESSION_READY, SESSION_USER, onSessionUser, registerPeople } from './seed';
 import { ui } from './ui-state';
 import { newShareCode, newShareKey } from './share';
-import type { RateCard } from './types';
+import type { ProposalMockup, RateCard } from './types';
 import type { Campaign, CampaignEvent, CampaignItem, CampaignStatus, NewCampaignItem, PortalState, PortalUser } from './types';
 
 /**
@@ -403,6 +403,19 @@ export const portal = {
       kind: 'edit',
       text: `Matched ${itemIds.length} ${itemIds.length === 1 ? 'site' : 'sites'} to a screen on the site`,
     });
+  },
+
+  /** Puts a mock-up on the proposal (the picture is already uploaded). */
+  addMockup(id: string, m: Omit<ProposalMockup, 'id' | 'createdAt'>): string {
+    const full: ProposalMockup = { ...m, id: uid('m'), createdAt: now() };
+    updateCampaign(id, (c) => ({ mockups: [...(c.mockups ?? []), full] }), { kind: 'edit', text: `Added a mock-up: ${m.title}` });
+    return full.id;
+  },
+
+  /** Takes a mock-up off the proposal. */
+  removeMockup(id: string, mockupId: string) {
+    const m = load().campaigns.find((c) => c.id === id)?.mockups?.find((x) => x.id === mockupId);
+    updateCampaign(id, (c) => ({ mockups: (c.mockups ?? []).filter((x) => x.id !== mockupId) }), { kind: 'edit', text: `Removed a mock-up${m ? `: ${m.title}` : ''}` });
   },
 
   remove(id: string, itemId: string) {

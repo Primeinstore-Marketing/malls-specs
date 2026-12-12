@@ -3,6 +3,7 @@
 import Image from 'next/image';
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { MockupGallery } from './MockupGallery';
 import type { ReactNode } from 'react';
 import { withBasePath } from '@/lib/basePath';
 import { api } from '@/lib/api';
@@ -54,7 +55,7 @@ function sharedCampaign(p: SharedProposal): Campaign {
     id: p.id, name: p.name, kind: p.kind, clientId: null,
     prospect: p.client && p.client !== 'No client yet' ? { company: p.client, name: '', email: '' } : null,
     objective: p.objective, start: p.start, end: p.end, audience: null, status: p.status,
-    createdBy: '', createdAt: p.at, updatedAt: p.at, items: p.items, events: [], rateCard: p.rateCard ?? null,
+    createdBy: '', createdAt: p.at, updatedAt: p.at, items: p.items, events: [], rateCard: p.rateCard ?? null, mockups: p.mockups ?? [],
   };
 }
 
@@ -669,6 +670,17 @@ function Booking({ p, shareKey, changesPending = false, reload }: { p: SharedPro
             {deck ? <DeckPreview slides={deck.slides} /> : (
               <p className="rounded-3xl bg-bg p-8 text-center text-body-md text-fg-muted" role="status">Preparing your proposal…</p>
             )}
+          </section>
+        ) : null}
+
+        {/* ---- The client's brand on the screens ---- */}
+        {isProposal && p.mockups?.length ? (
+          <section className="flex flex-col gap-4" aria-labelledby="mockups-title">
+            <div className="flex flex-col gap-1">
+              <h2 id="mockups-title" className="text-display-sm text-fg">Your brand in the mall</h2>
+              <p className="max-w-prose text-body-md text-fg-muted">Mock-ups of your campaign on the screens we propose. Illustrative: the final artwork comes from you or your agency.</p>
+            </div>
+            <MockupGallery mockups={p.mockups} />
           </section>
         ) : null}
 

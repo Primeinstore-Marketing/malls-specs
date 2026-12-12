@@ -282,6 +282,11 @@ export const api = {
   /** Drafts a campaign from a client's brief with Workers AI (signed-in accounts). */
   briefDraft: (body: { filename: string; text?: string; file?: { name: string; mediaType: string; data: string }; inventory: string; today: string }) =>
     request<{ draft: BriefDraft; model: string; truncated: boolean }>('/ai/brief', { method: 'POST', body: JSON.stringify(body) }, true),
+  /** A finished mock-up for a proposal (JPEG): stored, and its file key returned. */
+  uploadMockup: (campaignId: string, jpeg: Blob) =>
+    request<{ key: string }>(`/mockups?campaign=${encodeURIComponent(campaignId)}`, { method: 'POST', body: jpeg, headers: { 'Content-Type': 'image/jpeg' } }, true),
+  /** Deletes a mock-up's picture once it's off the proposal. */
+  deleteMockup: (key: string) => request<{ ok: true }>(`/mockups/${key.split('/').slice(1).map(encodeURIComponent).join('/')}`, { method: 'DELETE' }, true),
   /** Mock-up studio: where the advertising screen is in a photo (a JPEG data URL), as a rough box in percent. */
   aiFindScreen: (image: string) => request<{ box: [number, number, number, number] | null }>('/ai/screen', { method: 'POST', body: JSON.stringify({ image }) }, true),
   /** Mock-up studio: an ad for a brand, for a screen of this shape (width ÷ height): the words, colours and a picture (base64 JPEG). */

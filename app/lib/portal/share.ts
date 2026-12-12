@@ -1,7 +1,7 @@
 import { withBasePath } from '@/lib/basePath';
 import { CLIENTS } from './seed';
 import { campaignClientName, docKind, includesRateCard, includesSiteList, userById } from './logic';
-import type { Campaign, CampaignItem, CampaignStatus, DocIncludes, DocKind, RateCard } from './types';
+import type { Campaign, CampaignItem, CampaignStatus, DocIncludes, DocKind, ProposalMockup, RateCard } from './types';
 
 /**
  * The booking page a client opens from an email — no account needed. The
@@ -29,6 +29,8 @@ export interface SharedProposal {
   readonly rateCard?: RateCard | null;
   /** What a proposal carries besides its presentation. */
   readonly includes?: DocIncludes;
+  /** The client's brand on screens in the mall. */
+  readonly mockups?: readonly ProposalMockup[];
 }
 
 function toBase64Url(text: string): string {
@@ -61,6 +63,7 @@ export function snapshot(c: Campaign, senderId: string): SharedProposal {
     at: new Date().toISOString(),
     rateCard: includesRateCard(c) ? c.rateCard ?? null : null,
     includes: { siteList: includesSiteList(c), rateCard: includesRateCard(c) },
+    mockups: c.mockups ?? [],
   };
 }
 

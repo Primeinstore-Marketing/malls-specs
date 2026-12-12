@@ -10,6 +10,7 @@ import { useOptionalAdminSession } from '@/components/auth/AdminSession';
 import { detectScreens } from '@/lib/screenDetect';
 import type { Quad as PxQuad } from '@/lib/screenDetect';
 import { AdMakerPanel, hasLastAd, refitLastAd } from './AdMakerPanel';
+import { MockupToProposal } from './MockupToProposal';
 
 /*
  * The mock-up studio: a brand's artwork on a screen in its real photo, in
@@ -126,11 +127,14 @@ export function MockupStudio({
   src,
   title,
   screen,
+  specId = null,
   templateHref,
   onClose,
 }: {
   src: string;
   title: string;
+  /** The screen in the photo, for mock-ups added to a proposal. */
+  specId?: string | null;
   /** The screen's resolution, from its spec: sets the artwork's shape. */
   screen: { width: number; height: number } | null;
   /** Where to get the screen's template, for the "wrong shape" tip. */
@@ -367,32 +371,39 @@ export function MockupStudio({
     }
   };
 
-  /* Mock-up out: the full-size photo, the artwork drawn finely, as a JPEG. */
+  /* Mock-up out: the full-size photo (at most 2400 px), the artwork drawn finely, as a JPEG. */
+  const render = async (): Promise<{ blob: Blob; width: number; height: number }> => {
+    if (!photo || !quad || !art) throw new Error('nothing to render');
+    const k = Math.min(1, 2400 / Math.max(photo.naturalWidth, photo.naturalHeight));
+    const out = document.createElement('canvas');
+    out.width = Math.round(photo.naturalWidth * k);
+    out.height = Math.round(photo.naturalHeight * k);
+    const ctx = out.getContext('2d');
+    if (!ctx) throw new Error('no canvas');
+    ctx.drawImage(photo, 0, 0, out.width, out.height);
+    const q = toPx(quad, out.width, out.height);
+    drawArtwork(ctx, art, q, ratioOf(q), fit, 36, curve);
+    if (glare) {
+      ctx.save();
+      ctx.beginPath();
+      screenOutline(q, curve).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+      ctx.closePath();
+      ctx.clip();
+      ctx.globalAlpha = 0.14;
+      ctx.globalCompositeOperation = 'screen';
+      ctx.drawImage(photo, 0, 0, out.width, out.height);
+      ctx.restore();
+    }
+    const blob = await new Promise<Blob | null>((res) => out.toBlob(res, 'image/jpeg', 0.9));
+    if (!blob) throw new Error('no image');
+    return { blob, width: out.width, height: out.height };
+  };
+
   const download = async () => {
     if (!photo || !quad || !art) return;
     setBusy(true);
     try {
-      const out = document.createElement('canvas');
-      out.width = photo.naturalWidth;
-      out.height = photo.naturalHeight;
-      const ctx = out.getContext('2d');
-      if (!ctx) throw new Error('no canvas');
-      ctx.drawImage(photo, 0, 0);
-      const q = toPx(quad, out.width, out.height);
-      drawArtwork(ctx, art, q, ratioOf(q), fit, 36, curve);
-      if (glare) {
-        ctx.save();
-        ctx.beginPath();
-        screenOutline(q, curve).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
-        ctx.closePath();
-        ctx.clip();
-        ctx.globalAlpha = 0.14;
-        ctx.globalCompositeOperation = 'screen';
-        ctx.drawImage(photo, 0, 0);
-        ctx.restore();
-      }
-      const blob = await new Promise<Blob | null>((res) => out.toBlob(res, 'image/jpeg', 0.92));
-      if (!blob) throw new Error('no image');
+      const { blob } = await render();
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = `${title.replace(/[\\/:*?"<>|]+/g, '').trim() || 'Screen'} – mock-up.jpg`;
@@ -671,7 +682,8 @@ export function MockupStudio({
           </section>
 
           <div className="mt-auto flex flex-col gap-2">
-            <button type="button" onClick={() => void download()} disabled={!art || !photo || busy} className={`${btn} h-11 bg-accent text-fg-on-accent hover:bg-accent-hover disabled:opacity-50`}>
+            <MockupToProposal render={render} title={title} specId={specId} disabled={!art || !photo || !quad} />
+            <button type="button" onClick={() => void download()} disabled={!art || !photo || busy} className={`${btn} h-11 border border-border-strong text-fg hover:border-fg disabled:opacity-50`}>
               {busy ? 'Making the mock-up…' : 'Download mock-up'}
             </button>
             <p className="text-[12px] text-fg-subtle">A full-size JPEG, for presentations. Mock-ups are illustrative; the screen’s spec sheet has the exact sizes.</p>

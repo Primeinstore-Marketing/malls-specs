@@ -52,6 +52,8 @@ import { useAdminSession } from '@/components/auth/AdminSession';
 import { withBasePath } from '@/lib/basePath';
 import { RateCardEditor } from './RateCardEditor';
 import { DownloadsDialog } from './DownloadsDialog';
+import { MockupGallery } from './MockupGallery';
+import { ui } from '@/lib/portal/ui-state';
 
 /**
  * One campaign, for whichever side is looking. Top to bottom: what it is,
@@ -817,6 +819,31 @@ function View({ id, user }: { id: string; user: PortalUser }) {
             {c.items.some((i) => i.kind !== 'site') || !c.items.length ? <Items c={{ ...c, items: c.items.filter((i) => i.kind !== 'site') }} user={user} /> : null}
             {editable ? <Suggestions c={c} /> : null}
           </section>
+          {docKind(c) !== 'sitelist' && (c.mockups?.length || user.role === 'sales') ? (
+            <section id="mockups" className="flex scroll-mt-28 flex-col gap-4" aria-labelledby="mockups-title">
+              <div className="flex flex-col gap-1">
+                <h2 id="mockups-title" className="text-display-sm text-fg">Mock-ups</h2>
+                <p className="max-w-prose text-body-md text-fg-muted">
+                  {c.mockups?.length
+                    ? 'The client’s brand on screens in the mall. They’re on the client’s link and in the PowerPoint.'
+                    : 'Show the client their brand on the screens: open a screen’s photo, choose “Mock up your brand”, then “Add to proposal”.'}
+                </p>
+              </div>
+              {c.mockups?.length ? (
+                <MockupGallery
+                  mockups={c.mockups}
+                  onRemove={
+                    editable && user.role === 'sales'
+                      ? (m) => {
+                          portal.removeMockup(c.id, m.id);
+                          ui.toast({ text: `Removed the mock-up of ${m.title}`, undo: () => portal.addMockup(c.id, { specId: m.specId, title: m.title, key: m.key, width: m.width, height: m.height }) });
+                        }
+                      : undefined
+                  }
+                />
+              ) : null}
+            </section>
+          ) : null}
           {user.role === 'sales' && includesRateCard(c) ? <RateCardEditor c={c} user={user} editable={editable} /> : null}
         </div>
         <section id="updates" className="flex scroll-mt-28 flex-col gap-4 lg:sticky lg:top-[calc(var(--topbar-height)+24px)] lg:h-fit print:hidden" aria-labelledby="updates-title">

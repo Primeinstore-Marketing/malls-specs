@@ -103,6 +103,21 @@ export interface Campaign {
   readonly rateCard?: RateCard | null;
   /** What goes out with a proposal besides its presentation (see includesSiteList / includesRateCard). */
   readonly includes?: DocIncludes;
+  /** The client's brand on screens in the mall, made in the mock-up studio: on the proposal page, the client's link and the PowerPoint. */
+  readonly mockups?: readonly ProposalMockup[];
+}
+
+/** A mock-up applied to a proposal: the finished picture, stored with the API (files/<key>). */
+export interface ProposalMockup {
+  readonly id: string;
+  /** The screen it shows, when known. */
+  readonly specId: string | null;
+  /** "Clearwater Mall – Pick n Pay". */
+  readonly title: string;
+  readonly key: string;
+  readonly width: number;
+  readonly height: number;
+  readonly createdAt: string;
 }
 
 /** A proposal can carry a site list (screens, sizes, spec sheets and templates) and a rate card (prices). */

@@ -632,6 +632,26 @@ export async function buildDeck(c: Campaign, user: PortalUser, catalogue: Catalo
     footer(slide, false, label, logos, n, { left, right: !left });
   }
 
+  /* The client's brand on the screens: one slide per mock-up added in the mock-up studio */
+  for (const m of (c.mockups ?? []).slice(0, 8)) {
+    // The picture keeps its own shape, as large as fits under the title.
+    const areaW = W - 1.6;
+    const areaH = H - 2.25;
+    const r = m.width / m.height;
+    const pw = Math.min(areaW, areaH * r);
+    const ph = pw / r;
+    const pic = await picture(fileUrl(m.key), pw, ph);
+    if (!pic) continue;
+    n += 1;
+    const slide = pptx.addSlide();
+    slide.background = { color: look.paper };
+    text(slide, 'Your brand in the mall', { x: 0.8, y: 0.45, w: 8.5, h: 0.6, fontSize: 26, bold: true, color: BRAND.ink });
+    text(slide, m.title, { x: 0.8, y: 1.0, w: 11.7, h: 0.35, fontSize: 13, color: BRAND.muted });
+    slide.addImage({ data: pic.data, x: 0.8 + (areaW - pw) / 2, y: 1.45, w: pw, h: ph });
+    text(slide, 'Mock-up, for illustration. The final artwork comes from you or your agency.', { x: 0.8, y: H - 0.78, w: 9, h: 0.25, fontSize: 9, italic: true, color: BRAND.muted });
+    footer(slide, false, label, logos, n);
+  }
+
   /* The creatives to supply */
   {
     n += 1;

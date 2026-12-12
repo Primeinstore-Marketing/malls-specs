@@ -24,6 +24,7 @@
  *          (rev = the revision you edited; 409 with the latest if someone saved since)
  * AI:      POST /ai/brief { filename, text? | file?: { name, mediaType, data }, inventory, today } -> { draft, truncated }  (signed in; Workers AI)
  *          POST /ai/screen { image: data URL } -> { box: [l, t, r, b] % | null }  (signed in; mock-up studio)
+ *          POST /mockups?campaign=<id> (JPEG body) -> { key }; DELETE /mockups/<campaign>/<file>  (signed in; the campaign's owner or an admin)
  *          POST /ai/ad { brand, offer, details?, style?, ratio } -> { headline, subline, cta, background, text, accent, side, image }  (signed in)
  * Accounts (admins): GET /accounts · POST /accounts { email, name, title, role, password }
  *          PATCH /accounts/:id { name?, title?, role?, disabled?, password?, approve? }
@@ -566,6 +567,7 @@ async function getProposal(url: URL, env: Env, id: string, knownKey?: string): P
       // Prices only when the document carries a rate card; a site list never does.
       rateCard: includes.rateCard && c.rateCard ? c.rateCard : null,
       includes,
+      mockups: ((m: unknown) => (Array.isArray(m) ? m : []))((c as unknown as { mockups?: unknown }).mockups),
     },
     changesPending: Boolean(c.clientChanges),
     // The page uses id and key from here on (changes, approval).
@@ -721,6 +723,48 @@ async function postMakeAd(request: Request, env: Env): Promise<Response> {
     return json({ ...rest, image });
   } catch (error) {
     aiFailure(error, 'make the ad');
+  }
+}
+
+// ── mock-ups on proposals ─────────────────────────────────────────────
+
+const MAX_MOCKUP_BYTES = 12 * 1024 * 1024;
+const MOCKUP_FILE = /^[0-9a-f-]{36}\.jpg$/;
+
+/** The campaign's owner or an admin; a campaign not saved yet is the caller's own. */
+async function mayEditCampaign(env: Env, me: Admin, id: string) {
+  if (!CAMPAIGN_ID_PATTERN.test(id)) throw new HttpError(400, 'Invalid campaign id.');
+  const row = await env.DB.prepare('SELECT owner_id FROM campaigns WHERE id = ?').bind(id).first<{ owner_id: number }>();
+  if (row && row.owner_id !== me.id && me.role !== 'admin') throw new HttpError(403, 'This proposal belongs to someone else.');
+}
+
+async function postMockup(request: Request, env: Env, url: URL): Promise<Response> {
+  const me = await requireAccount(request, env);
+  const campaign = url.searchParams.get('campaign') ?? '';
+  await mayEditCampaign(env, me, campaign);
+  if ((request.headers.get('Content-Type') ?? '').split(';')[0].trim() !== 'image/jpeg') throw new HttpError(415, 'Send the mock-up as a JPEG.');
+  const body = await request.arrayBuffer();
+  if (!body.byteLength) throw new HttpError(400, 'The mock-up is empty.');
+  if (body.byteLength > MAX_MOCKUP_BYTES) throw new HttpError(413, 'The mock-up is too big (12 MB at most).');
+  const key = `mockups/${campaign}/${crypto.randomUUID()}.jpg`;
+  await kvFileStore(env.FILES).put(key, body, 'image/jpeg', 'mock-up.jpg');
+  return json({ key }, 201);
+}
+
+async function deleteMockup(request: Request, env: Env, url: URL): Promise<Response> {
+  const me = await requireAccount(request, env);
+  const [, , campaign = '', file = ''] = url.pathname.split('/').map(safeDecodePart);
+  if (!MOCKUP_FILE.test(file)) throw new HttpError(400, 'Invalid mock-up.');
+  await mayEditCampaign(env, me, campaign);
+  await kvFileStore(env.FILES).remove(`mockups/${campaign}/${file}`);
+  return json({ ok: true });
+}
+
+function safeDecodePart(s: string) {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return '';
   }
 }
 
@@ -1396,6 +1440,8 @@ async function route(request: Request, env: Env): Promise<Response> {
 
   if (resource === 'ai' && id === 'brief' && method === 'POST') return postBrief(request, env);
   if (resource === 'ai' && id === 'screen' && method === 'POST') return postFindScreen(request, env);
+  if (resource === 'mockups' && !id && method === 'POST') return postMockup(request, env, url);
+  if (resource === 'mockups' && id && method === 'DELETE') return deleteMockup(request, env, url);
   if (resource === 'ai' && id === 'ad' && method === 'POST') return postMakeAd(request, env);
 
   if (resource === 'requests') {
