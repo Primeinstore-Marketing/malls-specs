@@ -8,7 +8,9 @@
  * usually ask sales (where will we be seen, how many shoppers, do they
  * notice the screens, can you prove it), each with this mall's own numbers.
  */
-import { annualVisits, compact, earnsAtLeast, isCleared, mallArea, mallName, mallPhoto, profileSource, semShare, thousands, topBand } from './index';
+import { annualVisits, compact, earnsAtLeast, isCleared, mallArea, mallName, mallPhoto, mapIdOf, profileSource, semShare, thousands, topBand } from './index';
+import { getMall } from '@/lib/malls';
+import { getSpecification } from '@/lib/catalogue';
 import type { MallContent } from './index';
 import { listOf, siteSpots, spotsLine } from './siteSpots';
 import type { Spots } from './siteSpots';
@@ -57,18 +59,61 @@ function mallWords(m: MallContent): string[] {
   return [mallName(m), m.name, bare(mallName(m)), bare(m.name), m.id.replace(/-/g, ' ')];
 }
 
-/** The screens of each format in this mall: { "Digi Nav": 7, "Digital Impact": 2 }. */
-function screensByFormat(m: MallContent): Map<string, number> {
-  const out = new Map<string, number>();
-  for (const p of m.packages) out.set(p.format, (out.get(p.format) ?? 0) + (p.units ?? 1));
-  return out;
+/** The screens of one kind in a mall, and where they stand. */
+interface Holding {
+  format: string;
+  count: number;
+  places: string[];
+  stores: string[];
 }
 
-function why(m: MallContent, spots: Spots): Point[] {
+/** A screen on the site's map, by the words in its title: "Digi Engage", "Mimosa MTV", "Food Court". */
+const formatOfSpec = (title: string) => (/engage|\bnav\b/i.test(title) ? 'Digi Nav' : /\bmtv\b|icon/i.test(title) ? 'Digi Icon' : 'Digital Impact');
+
+/**
+ * The screens of each kind in this mall, most first. The map's screens (the
+ * spec database, what sales see on the site) come first; the mall deck's
+ * packages fill in what the map doesn't list one by one, like the Digi Navs.
+ * So the one-pager never shows fewer screens than the map.
+ */
+export function mallHoldings(m: MallContent, words: readonly string[] = mallWords(m)): Holding[] {
+  const out = new Map<string, Holding>();
+  const add = (format: string) => {
+    let h = out.get(format);
+    if (!h) out.set(format, (h = { format, count: 0, places: [], stores: [] }));
+    return h;
+  };
+  const merge = (h: Holding, spots: Spots, first = false) => {
+    const join = (cur: string[], more: readonly string[]) => (first ? [...more, ...cur] : [...cur, ...more]).filter((x, i, a) => a.indexOf(x) === i);
+    h.places = join(h.places, spots.places);
+    h.stores = join(h.stores, spots.stores);
+  };
+  for (const pkg of m.packages) {
+    const h = add(pkg.format);
+    h.count += pkg.units ?? 1;
+    merge(h, siteSpots(pkg.sites, words));
+  }
+  const map = getMall(mapIdOf(m));
+  const specs = (map?.specIds ?? []).map((id) => getSpecification(id)).filter((x) => x && x.status === 'published' && !x.archivedAt);
+  const byFormat = new Map<string, string[]>();
+  for (const spec of specs) byFormat.set(formatOfSpec(spec!.title), [...(byFormat.get(formatOfSpec(spec!.title)) ?? []), spec!.title]);
+  for (const [format, titles] of byFormat) {
+    const h = add(format);
+    // One spec can stand for a set of screens (a Digi Engage spec covers every Digi Nav), so it only ever adds.
+    h.count = Math.max(h.count, titles.length);
+    if (format !== 'Digital Impact') continue;
+    // "Mugg & Bean Impact", "Woolworth Screen", "Fourways Food Court": the place is what's left.
+    const where = titles.filter((t) => !/packages?\b/i.test(t)).map((t) => t.replace(/\b(digi(tal)?\s*)?(impact|screens?|packages?)\b/gi, '').replace(/\s{2,}/g, ' ').trim()).filter(Boolean);
+    merge(h, siteSpots(where.join(', '), words), true);
+  }
+  return [...out.values()].filter((h) => h.count > 0).sort((a, b) => b.count - a.count);
+}
+
+function why(m: MallContent, spots: Spots, holdings: readonly Holding[]): Point[] {
   const p = m.profile;
   const out: Point[] = [];
-  const formats = screensByFormat(m);
-  const count = (re: RegExp) => [...formats].filter(([f]) => re.test(f)).reduce((n, [, k]) => n + k, 0);
+  const count = (re: RegExp) => holdings.filter((h) => re.test(h.format)).reduce((n, h) => n + h.count, 0);
+  const impactAt = holdings.find((h) => /impact/i.test(h.format));
 
   // "Where in the mall is busiest?" The two strongest places and stores, short enough for two lines.
   const places = spots.places.slice(0, 2);
@@ -113,7 +158,7 @@ function why(m: MallContent, spots: Spots): Point[] {
   const impact = count(/impact/i);
   if (icons) out.push({ title: 'Attention you can measure', text: `We can pilot attention on the ${plural(icons, 'Digi Icon TV')} before a wider rollout.` });
   if (navs) out.push({ title: 'Every tap counted', text: `The ${plural(navs, 'Digi Nav screen')} log taps, searches and QR scans for your campaign.` });
-  if (impact) out.push({ title: 'Big-screen presence', text: `${plural(impact, 'Digital Impact video wall')}${places.length ? ` at ${listOf(places.slice(0, 2))}` : ''}, seen from across the court.` });
+  if (impact) out.push({ title: 'Big-screen presence', text: `${plural(impact, 'Digital Impact video wall')}${impactAt?.places.length ? ` at ${listOf(impactAt.places.slice(0, 2))}` : impactAt?.stores.length ? ` by ${listOf(impactAt.stores.slice(0, 2))}` : ''}, seen from across the mall.` });
 
   // Spending power, when there's room and the mall has the data.
   const earns = earnsAtLeast(m);
@@ -128,14 +173,14 @@ export function onePagerContent(m: MallContent, now = new Date()): OnePagerConte
   const p = m.profile;
   const name = mallName(m);
   const words = mallWords(m);
-  const perPackage = m.packages.map((pkg) => ({ pkg, spots: siteSpots(pkg.sites, words) }));
-  // Every spot in the mall, for the "where" answer.
+  const byFormat = mallHoldings(m, words);
+  // Every spot in the mall, for the "where" answer: the big screens' first.
+  const ordered = [...byFormat].sort((a, b) => Number(/impact/i.test(b.format)) - Number(/impact/i.test(a.format)));
   const all: Spots = {
-    places: [...new Set(perPackage.flatMap((x) => x.spots.places))],
-    stores: [...new Set(perPackage.flatMap((x) => x.spots.stores))],
+    places: [...new Set(ordered.flatMap((h) => h.places))],
+    stores: [...new Set(ordered.flatMap((h) => h.stores))],
   };
-  const formats = screensByFormat(m);
-  const screens = [...formats.values()].reduce((a, b) => a + b, 0);
+  const screens = byFormat.reduce((n, h) => n + h.count, 0);
 
   const visits = annualVisits(m);
   const upper = semShare(m, 'upper');
@@ -177,17 +222,10 @@ export function onePagerContent(m: MallContent, now = new Date()): OnePagerConte
     ].filter((f): f is { value: string; label: string } => Boolean(f)).slice(0, 4),
   };
 
-  // One line per kind of screen, most screens first: Menlyn's three Digital Impact packages are one line.
-  const byFormat = [...perPackage.reduce((acc, { pkg, spots }) => {
-    const cur = acc.get(pkg.format) ?? { format: pkg.format, count: 0, places: [] as string[], stores: [] as string[] };
-    cur.count += pkg.units ?? 1;
-    for (const x of spots.places) if (!cur.places.includes(x)) cur.places.push(x);
-    for (const x of spots.stores) if (!cur.stores.includes(x)) cur.stores.push(x);
-    return acc.set(pkg.format, cur);
-  }, new Map<string, { format: string; count: number; places: string[]; stores: string[] }>()).values()].sort((a, b) => b.count - a.count);
+  // One line per kind of screen, most screens first: Menlyn’s three Digital Impact packages are one line.
   const shown = byFormat.slice(0, 3);
   const photo = mallPhoto(m.id);
-  const formatNames = [...formats.keys()];
+  const formatNames = byFormat.map((h) => h.format);
   return {
     id: m.id,
     name,
@@ -204,7 +242,7 @@ export function onePagerContent(m: MallContent, now = new Date()): OnePagerConte
       where: spotsLine({ places: f.places.slice(0, 3), stores: f.stores }, 3) || 'Positions confirmed on booking',
     })),
     moreMedia: byFormat.length - shown.length,
-    why: why(m, all),
+    why: why(m, all, byFormat),
     promises: PROMISES,
     footnote: `${visits ? 'Visits: landlord’s entrance counts. ' : ''}Subject to availability; sites may change and units are confirmed on booking.`,
     photo: isCleared(photo) ? photo.src : null,

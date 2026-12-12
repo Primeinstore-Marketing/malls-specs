@@ -23,6 +23,8 @@
  * Campaigns: GET /campaigns (yours; admins: everyone's) · PUT /campaigns/:id { campaign, rev } · DELETE /campaigns/:id (a draft: owner or admin)
  *          (rev = the revision you edited; 409 with the latest if someone saved since)
  * AI:      POST /ai/brief { filename, text? | file?: { name, mediaType, data }, inventory, today } -> { draft, truncated }  (signed in; Workers AI)
+ *          POST /ai/screen { image: data URL } -> { box: [l, t, r, b] % | null }  (signed in; mock-up studio)
+ *          POST /ai/ad { brand, offer, details?, style?, ratio } -> { headline, subline, cta, background, text, accent, side, image }  (signed in)
  * Accounts (admins): GET /accounts · POST /accounts { email, name, title, role, password }
  *          PATCH /accounts/:id { name?, title?, role?, disabled?, password?, approve? }
  *          DELETE /accounts/:id (a request, or an account: its campaigns move to the admin deleting it)
@@ -55,6 +57,7 @@ import {
 } from './auth';
 import { ALLOWED_TYPES, MAX_FILE_BYTES, kvFileStore, safeFilename } from './files';
 import { draftFromBrief, fileToText } from './brief';
+import { findScreen, paintAd, writeAd } from './mockupAi';
 
 export interface Env {
   DB: D1Database;
@@ -668,6 +671,56 @@ async function postBrief(request: Request, env: Env): Promise<Response> {
       throw new HttpError(429, 'Today’s free AI allowance is used up. Try again tomorrow, or fill the proposal in by hand.');
     }
     throw new HttpError(502, message.startsWith('The AI') ? message : 'The AI couldn’t read the brief just now. Try again in a minute, or fill the proposal in by hand.');
+  }
+}
+
+// ── AI: the mock-up studio ───────────────────────────────────────────
+
+/** A few uses an hour per account, so the free Workers AI allowance lasts the day. */
+async function aiAllowance(env: Env, me: Admin, kind: string, perHour: number) {
+  const recent = await env.DB.prepare('SELECT COUNT(*) AS n FROM login_attempts WHERE key = ? AND at >= ?').bind(`${kind}:${me.id}`, minutesAgo(60)).first<{ n: number }>();
+  if ((recent?.n ?? 0) >= perHour) throw new HttpError(429, 'That’s a lot for one hour. Try again a little later.');
+  await env.DB.prepare('INSERT INTO login_attempts (key, at) VALUES (?, ?)').bind(`${kind}:${me.id}`, now()).run();
+}
+
+function aiFailure(error: unknown, what: string): never {
+  if (error instanceof HttpError) throw error;
+  console.error(what, error);
+  const message = error instanceof Error ? error.message : '';
+  if (/neuron|quota|limit|429|capacity/i.test(message)) throw new HttpError(429, 'Today’s free AI allowance is used up. Try again tomorrow.');
+  throw new HttpError(502, message.startsWith('The AI') ? message : `The AI couldn’t ${what} just now. Try again in a minute.`);
+}
+
+async function postFindScreen(request: Request, env: Env): Promise<Response> {
+  const me = await requireAccount(request, env);
+  const body = await readJson<{ image?: unknown }>(request, 3 * 1024 * 1024);
+  const image = typeof body.image === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(body.image) ? body.image : '';
+  if (!image) throw new HttpError(400, 'Send the photo as a JPEG, PNG or WebP.');
+  await aiAllowance(env, me, 'ai-screen', 120);
+  try {
+    return json({ box: await findScreen(env.AI, image) });
+  } catch (error) {
+    aiFailure(error, 'look at the photo');
+  }
+}
+
+async function postMakeAd(request: Request, env: Env): Promise<Response> {
+  const me = await requireAccount(request, env);
+  const body = await readJson<Record<string, unknown>>(request);
+  const brand = text(body.brand, 60);
+  const offer = text(body.offer, 200);
+  if (!brand) throw new HttpError(400, 'Enter the brand.');
+  if (!offer) throw new HttpError(400, 'Say what the ad is for.');
+  const ratio = typeof body.ratio === 'number' && body.ratio > 0.2 && body.ratio < 6 ? body.ratio : 16 / 9;
+  await aiAllowance(env, me, 'ai-ad', 30);
+  try {
+    const copy = await writeAd(env.AI, { brand, offer, details: text(body.details, 400), style: text(body.style, 20), ratio });
+    const image = await paintAd(env.AI, copy, ratio);
+    await audit(env, me, 'ai.ad', brand, { offer });
+    const { picture: _picture, ...rest } = copy;
+    return json({ ...rest, image });
+  } catch (error) {
+    aiFailure(error, 'make the ad');
   }
 }
 
@@ -1342,6 +1395,8 @@ async function route(request: Request, env: Env): Promise<Response> {
   }
 
   if (resource === 'ai' && id === 'brief' && method === 'POST') return postBrief(request, env);
+  if (resource === 'ai' && id === 'screen' && method === 'POST') return postFindScreen(request, env);
+  if (resource === 'ai' && id === 'ad' && method === 'POST') return postMakeAd(request, env);
 
   if (resource === 'requests') {
     if (!id && method === 'POST') return postRequest(request, env);

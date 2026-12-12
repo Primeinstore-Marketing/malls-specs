@@ -15,6 +15,19 @@ export const apiConfigured = API_URL !== '';
 const TOKEN_KEY = 'malls-specs:admin-token';
 
 /** admin: everything. sales: campaigns and client contacts. insights: mall data. */
+/** An ad the AI made for the mock-up studio. */
+export interface AiAd {
+  readonly headline: string;
+  readonly subline: string;
+  readonly cta: string;
+  readonly background: string;
+  readonly text: string;
+  readonly accent: string;
+  readonly side: 'left' | 'right' | 'top' | 'bottom';
+  /** Base64 JPEG. */
+  readonly image: string;
+}
+
 export type AccountRole = 'admin' | 'sales' | 'insights';
 
 /** A signed-in account: an admin (Site admin and everything else) or sales. */
@@ -269,6 +282,11 @@ export const api = {
   /** Drafts a campaign from a client's brief with Workers AI (signed-in accounts). */
   briefDraft: (body: { filename: string; text?: string; file?: { name: string; mediaType: string; data: string }; inventory: string; today: string }) =>
     request<{ draft: BriefDraft; model: string; truncated: boolean }>('/ai/brief', { method: 'POST', body: JSON.stringify(body) }, true),
+  /** Mock-up studio: where the advertising screen is in a photo (a JPEG data URL), as a rough box in percent. */
+  aiFindScreen: (image: string) => request<{ box: [number, number, number, number] | null }>('/ai/screen', { method: 'POST', body: JSON.stringify({ image }) }, true),
+  /** Mock-up studio: an ad for a brand, for a screen of this shape (width ÷ height): the words, colours and a picture (base64 JPEG). */
+  aiMakeAd: (brief: { brand: string; offer: string; details: string; style: string; ratio: number }) =>
+    request<AiAd>('/ai/ad', { method: 'POST', body: JSON.stringify(brief) }, true),
   /** Your campaigns (admins: everyone's), with their revision. */
   campaigns: () => request<{ campaigns: { campaign: Campaign; rev: number; ownerId: number; ownerName: string; updatedAt: string }[]; people: { id: string; name: string; email: string; title: string }[] }>('/campaigns', {}, true),
   /** Saves a campaign; `rev` is the revision it was based on (0 for new). 409 carries `latest`. */

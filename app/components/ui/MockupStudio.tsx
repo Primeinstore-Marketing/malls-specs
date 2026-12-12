@@ -7,6 +7,9 @@ import { api } from '@/lib/api';
 import { cornersFor, drawArtwork, guessQuad, keepMyCorners, loadImage, photoId, photoPath, quadRatio, screenOutline, setSharedCorners, sharedCornersFor } from '@/lib/mockup';
 import type { Artwork, Fit, Quad } from '@/lib/mockup';
 import { useOptionalAdminSession } from '@/components/auth/AdminSession';
+import { detectScreens } from '@/lib/screenDetect';
+import type { Quad as PxQuad } from '@/lib/screenDetect';
+import { AdMakerPanel, hasLastAd, refitLastAd } from './AdMakerPanel';
 
 /*
  * The mock-up studio: a brand's artwork on a screen in its real photo, in
@@ -21,6 +24,8 @@ import { useOptionalAdminSession } from '@/components/auth/AdminSession';
 
 interface Loaded extends Artwork {
   readonly name: string;
+  /** Set for an AI-made ad, so it can be downloaded on its own. */
+  readonly blob?: Blob;
 }
 let ARTWORK: Loaded | null = null;
 const listeners = new Set<() => void>();
@@ -30,6 +35,65 @@ function setArtwork(a: Loaded | null) {
   listeners.forEach((fn) => fn());
 }
 const useArtwork = () => useSyncExternalStore(subscribe, () => ARTWORK, () => null);
+
+/* ---------- Finding the screen ---------- */
+
+const DETECT_MAX = 1024;
+
+/** The photo's pixels, shrunk for detection, and a JPEG of it for the AI. */
+function photoPixels(img: HTMLImageElement) {
+  const k = Math.min(1, DETECT_MAX / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.naturalWidth * k);
+  c.height = Math.round(img.naturalHeight * k);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  ctx.drawImage(img, 0, 0, c.width, c.height);
+  try {
+    const data = ctx.getImageData(0, 0, c.width, c.height);
+    return { px: { data: data.data, width: c.width, height: c.height }, jpeg: () => {
+      const s = document.createElement('canvas');
+      const kk = Math.min(1, 768 / Math.max(c.width, c.height));
+      s.width = Math.round(c.width * kk);
+      s.height = Math.round(c.height * kk);
+      s.getContext('2d')?.drawImage(c, 0, 0, s.width, s.height);
+      return s.toDataURL('image/jpeg', 0.8);
+    } };
+  } catch {
+    // A photo from another site without permission to read its pixels.
+    return null;
+  }
+}
+
+const nextFrame = () => new Promise((r) => setTimeout(r, 30));
+
+/**
+ * The likeliest screens in the photo, as studio corners (0–1), best first.
+ * With `ai`, the AI first says roughly where the screen is; the corners
+ * always come from the photo's own edges.
+ */
+async function findScreens(img: HTMLImageElement, ratio: number | null, ai: boolean): Promise<{ quads: Quad[]; usedAi: boolean; sure: boolean }> {
+  const p = photoPixels(img);
+  if (!p) return { quads: [], usedAi: false, sure: false };
+  let hint: PxQuad | null = null;
+  let usedAi = false;
+  if (ai) {
+    try {
+      const { box } = await api.aiFindScreen(p.jpeg());
+      if (box) {
+        const [l, t, r, b] = box.map((n, i) => (n / 100) * (i % 2 ? p.px.height : p.px.width));
+        hint = [[l, t], [r, t], [r, b], [l, b]];
+      }
+      usedAi = true;
+    } catch {
+      // No AI (offline, allowance used up): the photo's edges alone.
+    }
+  }
+  await nextFrame();
+  const found = detectScreens(p.px, { ratio, hint, max: 3 });
+  const quads = found.map((f) => f.quad.map(([x, y]) => [Math.min(1, Math.max(0, x / p.px.width)), Math.min(1, Math.max(0, y / p.px.height))]) as unknown as Quad);
+  return { quads, usedAi, sure: (found[0]?.score ?? 0) >= 0.3 };
+}
 
 async function readArtwork(file: File): Promise<Loaded> {
   if (!file.type.startsWith('image/')) throw new Error('Choose a picture: PNG, JPG or WebP. For a video, use a still from it.');
@@ -79,7 +143,10 @@ export function MockupStudio({
   const [failed, setFailed] = useState(false);
   const [quad, setQuad] = useState<Quad | null>(null);
   const [curve, setCurve] = useState(0);
-  const [from, setFrom] = useState<'mine' | 'shared' | 'guess' | null>(null);
+  const [from, setFrom] = useState<'mine' | 'shared' | 'guess' | 'found' | null>(null);
+  const [finding, setFinding] = useState<'idle' | 'busy'>('idle');
+  const [found, setFound] = useState<{ quads: Quad[]; at: number; usedAi: boolean } | null>(null);
+  const [making, setMaking] = useState(false);
   const [fit, setFit] = useState<Fit>('fill');
   const [glare, setGlare] = useState(true);
   const [artError, setArtError] = useState<string | null>(null);
@@ -110,6 +177,19 @@ export function MockupStudio({
         } else {
           setQuad(guessQuad(img.naturalWidth, img.naturalHeight, screenRatio));
           setFrom('guess');
+          // No corners yet: look for the screen straight away, from the photo alone (quick, no AI).
+          setFinding('busy');
+          void nextFrame()
+            .then(() => findScreens(img, screenRatio, false))
+            .then((r) => {
+              if (!live) return;
+              if (r.quads.length && r.sure) {
+                setQuad(r.quads[0]);
+                setFrom('found');
+                setFound({ quads: r.quads, at: 0, usedAi: false });
+              }
+            })
+            .finally(() => live && setFinding('idle'));
         }
       })
       .catch(() => live && setFailed(true));
@@ -327,6 +407,34 @@ export function MockupStudio({
     }
   };
 
+  const findScreen = async () => {
+    if (!photo) return;
+    setFinding('busy');
+    try {
+      const r = await findScreens(photo, screenRatio, Boolean(admin?.isSignedIn));
+      if (r.quads.length) {
+        setQuad(r.quads[0]);
+        setCurve(0);
+        setFrom('found');
+        setSaving('idle');
+        setFound({ quads: r.quads, at: 0, usedAi: r.usedAi });
+        keepMyCorners(src, { corners: r.quads[0], curve: 0 });
+      } else {
+        setFound({ quads: [], at: 0, usedAi: r.usedAi });
+      }
+    } finally {
+      setFinding('idle');
+    }
+  };
+  const tryAnother = () => {
+    if (!found || found.quads.length < 2) return;
+    const at = (found.at + 1) % found.quads.length;
+    setFound({ ...found, at });
+    setQuad(found.quads[at]);
+    setFrom('found');
+    keepMyCorners(src, { corners: found.quads[at], curve });
+  };
+
   const saveForEveryone = async () => {
     if (!quad) return;
     setSaving('busy');
@@ -348,6 +456,12 @@ export function MockupStudio({
     setCurve(shared?.curve ?? 0);
     setFrom(shared ? 'shared' : 'guess');
     setSaving('idle');
+    setFound(null);
+  };
+  const adSize = screen ?? { width: 1920, height: 1080 };
+  const refit = async () => {
+    const ad = await refitLastAd(adSize.width, adSize.height);
+    if (ad) setArtwork({ image: ad.image, width: ad.image.naturalWidth, height: ad.image.naturalHeight, name: ad.name, blob: ad.blob });
   };
 
   const artRatio = art ? art.width / art.height : null;
@@ -448,8 +562,35 @@ export function MockupStudio({
                 <span className="text-[12px] text-fg-muted">Or drop it on the photo. PNG, JPG or WebP.</span>
               </button>
             )}
+            {admin?.isSignedIn ? (
+              making ? (
+                <AdMakerPanel size={adSize} onClose={() => setMaking(false)} onMade={(ad) => setArtwork({ image: ad.image, width: ad.image.naturalWidth, height: ad.image.naturalHeight, name: ad.name, blob: ad.blob })} />
+              ) : (
+                <button type="button" onClick={() => setMaking(true)} className={`${btn} border border-accent text-accent hover:bg-accent hover:text-fg-on-accent`}>
+                  ✦ {art?.blob ? 'Edit the AI ad' : 'Create an ad with AI'}
+                </button>
+              )
+            ) : null}
+            {art?.blob ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const a = document.createElement('a');
+                  a.href = URL.createObjectURL(art.blob!);
+                  a.download = art.name;
+                  a.click();
+                  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+                }}
+                className="self-start text-[12.5px] font-semibold text-accent hover:underline"
+              >
+                Download the ad on its own
+              </button>
+            ) : null}
             {artError ? <p role="alert" className="text-body-sm text-danger-fg">{artError}</p> : null}
-            {mismatch && art && screen ? (
+            {mismatch && art?.blob && hasLastAd() ? (
+              <button type="button" onClick={() => void refit()} className={`${btn} border border-border-strong text-fg hover:border-fg`}>Fit the AI ad to this screen’s shape</button>
+            ) : null}
+            {mismatch && art && screen && !art.blob ? (
               <p className="rounded-xl bg-warning-bg px-3 py-2 text-[12.5px] text-warning-fg">
                 Your artwork is {shape(art.width / art.height)} ({art.width} × {art.height}); this screen is {shape(screen.width / screen.height)} ({screen.width} × {screen.height}). It’s {fit === 'fill' ? 'cropped' : 'shown with black bars'} here. For the campaign, supply it at the screen’s size{templateHref ? <>: <a href={templateHref} className="font-semibold underline">get the template</a></> : ''}.
               </p>
@@ -460,7 +601,11 @@ export function MockupStudio({
           <section className="flex flex-col gap-2" aria-labelledby="mk-corners">
             <h3 id="mk-corners" className="text-body-sm font-semibold text-fg">2. The screen’s corners</h3>
             <p className="text-[12.5px] text-fg-muted">
-              {from === 'shared'
+              {finding === 'busy'
+                ? 'Looking for the screen…'
+                : from === 'found'
+                  ? `Found ${found?.usedAi ? 'with AI' : 'automatically'}. Check the corners sit on the screen’s edges; drag any that are off.`
+                  : from === 'shared'
                 ? 'Set by Primedia for this photo. Drag a corner if it needs adjusting.'
                 : from === 'mine'
                   ? 'Your corners, kept in this browser.'
@@ -491,6 +636,15 @@ export function MockupStudio({
               <span id="mk-curve-help" className="text-[12px] text-fg-subtle">For round screens: bends the artwork to follow the curve. Double-click for flat.</span>
             </label>
             <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => void findScreen()} disabled={!photo || finding === 'busy'} className={`${btn} bg-accent text-fg-on-accent hover:bg-accent-hover disabled:opacity-50`}>
+                {finding === 'busy' ? 'Looking…' : '✦ Find the screen'}
+              </button>
+              {found && found.quads.length > 1 && from === 'found' ? (
+                <button type="button" onClick={tryAnother} className={`${btn} border border-border-strong text-fg hover:border-fg`}>
+                  Not this one? Try another ({found.at + 1}/{found.quads.length})
+                </button>
+              ) : null}
+              {found && !found.quads.length ? <p className="w-full text-[12.5px] text-warning-fg">No screen stood out in this photo. Drag the four dots onto its corners.</p> : null}
               <button type="button" onClick={reset} className={`${btn} border border-border-strong text-fg hover:border-fg`}>Reset</button>
               {admin?.isAdmin ? (
                 <button type="button" onClick={() => void saveForEveryone()} disabled={saving === 'busy' || from === 'shared'} className={`${btn} border border-border-strong text-fg hover:border-fg disabled:opacity-50`}>
