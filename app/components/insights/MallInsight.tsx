@@ -61,11 +61,16 @@ function Mall({ id }: { id: string }) {
             <div><dt className="text-body-sm text-fg-muted">LSM affinity</dt><dd className="text-display-md text-fg">{p?.lsm?.replace('&', ' & ') ?? '—'}</dd></div>
           )}
         </dl>
-        {getMall(mapIdOf(m)) ? (
-          <Link href={`/explorer?mall=${mapIdOf(m)}`} className="inline-flex h-11 items-center justify-center rounded-full border border-border-strong px-5 text-body-sm font-semibold text-fg hover:border-fg">
-            Screens and specs →
+        <div className="flex flex-wrap gap-2">
+          <Link href={`/insights/one-pager?id=${m.id}`} className="inline-flex h-11 items-center justify-center rounded-full bg-accent px-5 text-body-sm font-semibold text-fg-on-accent hover:bg-accent-hover">
+            Create one-pager
           </Link>
-        ) : null}
+          {getMall(mapIdOf(m)) ? (
+            <Link href={`/explorer?mall=${mapIdOf(m)}`} className="inline-flex h-11 items-center justify-center rounded-full border border-border-strong px-5 text-body-sm font-semibold text-fg hover:border-fg">
+              Screens and specs →
+            </Link>
+          ) : null}
+        </div>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">

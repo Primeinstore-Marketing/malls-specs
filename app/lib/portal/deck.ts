@@ -9,7 +9,8 @@
  * the closing slide pick from several designs, and the colour that leads
  * (navy, blue or white) changes too, so no two decks look the same. The
  * content is always the same: cover, campaign at a glance, one slide per
- * mall (photo, audience, screens), the creatives to supply, and next steps
+ * mall (photo, audience, screens), the creatives to supply, what to expect
+ * (the questions clients usually ask, answered up front), and next steps
  * with the approval link and the salesperson's details.
  *
  * Only photos cleared for use outside Primedia go in (a deck is sent to
@@ -19,10 +20,11 @@ import type { Catalogue } from '@data-model';
 import { getAssets } from '@/lib/catalogue';
 import { withBasePath } from '@/lib/basePath';
 import { fileUrl } from '@/lib/api';
-import { STANDARD_BANDS, annualVisits, bandShare, compact, earnsAtLeast, isCleared, mallArea, mallName, mallPhoto, networkStats, packagePhotos, screenPhotos, semShare } from '@/lib/insights';
+import { STANDARD_BANDS, annualVisits, bandShare, compact, earnsAtLeast, isCleared, mallArea, mallName, mallPhoto, networkStats, packageByCode, packagePhotos, screenPhotos, semShare } from '@/lib/insights';
 import type { DeckMall } from '@/lib/insights';
 import { docWords, formatDate, formatRange, includesRateCard, itemMall, days, reach, campaignClientName } from './logic';
 import { mallFacts } from './mallScreens';
+import { answerNotes, answersFor } from '@/lib/insights/clientAnswers';
 import { campaignScreens, creativeGroups, creativeLabel } from './screens';
 import type { BookedScreen, CreativeGroup } from './screens';
 import { shareUrl } from './share';
@@ -709,6 +711,38 @@ export async function buildDeck(c: Campaign, user: PortalUser, catalogue: Catalo
     if (t.discount > 0 && t.gross > 0) text(slide, `You save ${Math.round((t.discount / t.gross) * 100)}% on the rate card.`, { x: px + 0.3, y: saveY, w: 2.9, h: 0.32, fontSize: 11, bold: true, color: BRAND.white });
     if (card.note.trim()) text(slide, card.note.trim(), { x: tx, y: H - 0.85, w: 7.9, h: 0.3, fontSize: 9, color: BRAND.muted, fit: 'shrink' });
     footer(slide, false, label, logos, n);
+  }
+
+  /* What to expect: the questions clients usually ask, answered for the screens in this proposal (full answers in the notes) */
+  {
+    const formats = screens.flatMap((s) => {
+      const item = c.items.find((i) => i.id === s.itemId);
+      const pkg = item?.kind === 'package' ? packageByCode(item.code)?.pkg.format : null;
+      return [s.title, s.specTitle ?? '', pkg ?? ''];
+    });
+    const answers = answersFor(formats, 6);
+    if (answers.length) {
+      n += 1;
+      const slide = pptx.addSlide();
+      slide.background = { color: look.paper };
+      text(slide, 'What to expect', { x: 0.8, y: 0.6, w: 11.5, h: 0.7, fontSize: 30, bold: true, color: BRAND.ink });
+      text(slide, 'The questions clients ask us most, answered for this campaign.', { x: 0.8, y: 1.3, w: 11.5, h: 0.4, fontSize: 14, color: BRAND.muted });
+      const cols = 3;
+      const cw = (W - 1.6 - (cols - 1) * 0.3) / cols;
+      const ch = answers.length > 3 ? 2.15 : 3.2;
+      answers.forEach((a, k) => {
+        const x = 0.8 + (k % cols) * (cw + 0.3);
+        const y = 2.05 + Math.floor(k / cols) * (ch + 0.3);
+        // The first card leads in the brand colour, like the summary tiles.
+        const lead = k === 0;
+        box(pptx, slide, look, { x, y, w: cw, h: ch, fill: lead ? look.lead : BRAND.white, line: lead ? undefined : BRAND.line });
+        slide.addShape(pptx.ShapeType.rect, { x: x + 0.3, y: y + 0.32, w: 0.32, h: 0.06, fill: { color: lead ? BRAND.white : look.accent }, line: { type: 'none' } } as never);
+        text(slide, a.title, { x: x + 0.3, y: y + 0.5, w: cw - 0.6, h: 0.5, fontSize: 17, bold: true, color: lead ? BRAND.white : BRAND.ink, fit: 'shrink' });
+        text(slide, a.text, { x: x + 0.3, y: y + 1.05, w: cw - 0.6, h: ch - 1.3, fontSize: 13, color: lead ? 'C9D3EA' : BRAND.muted, valign: 'top', fit: 'shrink' });
+      });
+      slide.addNotes(answerNotes(answers));
+      footer(slide, false, label, logos, n);
+    }
   }
 
   /* Next steps */
