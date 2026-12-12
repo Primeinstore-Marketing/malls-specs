@@ -70,6 +70,8 @@ function Form({ user }: { user: PortalUser }) {
   const [siteLines, setSiteLines] = useState<SiteItem[]>([]);
   // Prices found in the dropped document (a priced site list or booking sheet), for the rate card.
   const [priceRows, setPriceRows] = useState<readonly SiteRow[]>([]);
+  /** Whether the proposal goes out with a rate card. Unset: yes when the uploaded document has prices. */
+  const [withRates, setWithRates] = useState<boolean | null>(null);
   const [query, setQuery] = useState('');
   const [showAll, setShowAll] = useState(false);
 
@@ -125,7 +127,7 @@ function Form({ user }: { user: PortalUser }) {
     items: items.map((i, n) => ({ ...i, id: `i-${newId.slice(2)}-${n}` })),
     ...docRates(items.map((i, n) => ({ ...i, id: `i-${newId.slice(2)}-${n}` }))),
     // A proposal made with the document's site list or prices goes out with them (sales can untick either on its page).
-    ...(kind === 'proposal' ? { includes: { siteList: siteLines.length > 0, rateCard: docPriced > 0 } } : {}),
+    ...(kind === 'proposal' ? { includes: { siteList: siteLines.length > 0, rateCard: withRates ?? docPriced > 0 } } : {}),
   });
   /** The document's prices on the new campaign's rate card (for the whole flight: change it there if they're weekly). */
   const docRates = (lines: Campaign['items']): { rateCard?: RateCard } => {
@@ -441,6 +443,23 @@ function Form({ user }: { user: PortalUser }) {
                 in {mallCount} {mallCount === 1 ? 'mall' : 'malls'} over {flight || '—'} days{r.visits ? ` · ~${compact(r.visits)} visits` : ''}
               </div>
             </div>
+            {/* The rate card is part of a proposal, when sales want one: ticked by itself when the uploaded document has prices. */}
+            {sales && kind === 'proposal' ? (
+              <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-white/20 px-3.5 py-3 hover:border-white/40">
+                <input
+                  type="checkbox"
+                  checked={withRates ?? docPriced > 0}
+                  onChange={(e) => setWithRates(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-accent)]"
+                />
+                <span className="flex flex-col">
+                  <span className="text-body-sm font-semibold">Include a rate card</span>
+                  <span className="text-[12px] text-brand-on-surface-muted">
+                    {docPriced > 0 ? `${docPriced} ${docPriced === 1 ? 'price' : 'prices'} from your document go on it. ` : ''}Add or change the prices on the proposal’s page. Optional.
+                  </span>
+                </span>
+              </label>
+            ) : null}
             <div className="flex shrink-0 flex-col gap-2">
               {sales && recipient?.email && hasLines ? (
                 start && end ? (

@@ -65,7 +65,8 @@ export interface Env {
   AI: Ai;
 }
 
-type Role = 'admin' | 'sales';
+/** admin: everything. sales: campaigns and client contacts. insights: mall data (audiences, footfall, screens' locations). */
+type Role = 'admin' | 'sales' | 'insights';
 
 /** A signed-in account: an admin or a salesperson. */
 interface Admin {
@@ -77,7 +78,7 @@ interface Admin {
   must_change_password: number;
 }
 
-const ROLES: readonly Role[] = ['admin', 'sales'];
+const ROLES: readonly Role[] = ['admin', 'sales', 'insights'];
 const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 /** What the site gets about an account. */
@@ -970,9 +971,17 @@ async function getApprovals(request: Request, url: URL, env: Env): Promise<Respo
   });
 }
 
-/** Client records (contacts) may be kept up to date by sales as well as admins. */
-const contentEditor = (request: Request, env: Env, key: string) =>
-  key.startsWith('client:') ? requireAccount(request, env) : requireAdmin(request, env);
+/**
+ * Who may save which content: client records (contacts) sales and admins;
+ * mall data (mall:<id>: audience, footfall, packages) the insights team and
+ * admins; everything else admins only.
+ */
+async function contentEditor(request: Request, env: Env, key: string): Promise<Admin> {
+  const allowed: readonly Role[] = key.startsWith('client:') ? ['admin', 'sales'] : key.startsWith('mall:') ? ['admin', 'insights'] : ['admin'];
+  const account = await requireAccount(request, env);
+  if (!allowed.includes(account.role)) throw new HttpError(403, allowed.includes('insights') ? 'Only the insights team and admins can change mall data.' : allowed.includes('sales') ? 'Only sales and admins can change client details.' : 'Only admins can do this.');
+  return account;
+}
 
 async function putContent(request: Request, env: Env, key: string): Promise<Response> {
   const admin = await contentEditor(request, env, key);

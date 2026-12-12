@@ -14,7 +14,8 @@ export const apiConfigured = API_URL !== '';
 
 const TOKEN_KEY = 'malls-specs:admin-token';
 
-export type AccountRole = 'admin' | 'sales';
+/** admin: everything. sales: campaigns and client contacts. insights: mall data. */
+export type AccountRole = 'admin' | 'sales' | 'insights';
 
 /** A signed-in account: an admin (Site admin and everything else) or sales. */
 export interface AdminProfile {

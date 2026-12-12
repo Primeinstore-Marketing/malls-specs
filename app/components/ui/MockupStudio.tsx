@@ -1,0 +1,530 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { api } from '@/lib/api';
+import { cornersFor, drawArtwork, guessQuad, keepMyCorners, loadImage, photoId, photoPath, quadRatio, screenOutline, setSharedCorners, sharedCornersFor } from '@/lib/mockup';
+import type { Artwork, Fit, Quad } from '@/lib/mockup';
+import { useOptionalAdminSession } from '@/components/auth/AdminSession';
+
+/*
+ * The mock-up studio: a brand's artwork on a screen in its real photo, in
+ * perspective, to show a client what their campaign will look like. Opened
+ * from any screen photo ("Mock up your brand" in the photo viewer).
+ *
+ * The artwork stays loaded for the visit, so a client can open screen after
+ * screen and see it on each. Corners: see lib/mockup.ts.
+ */
+
+/* ---------- The artwork, kept while the visitor goes from screen to screen ---------- */
+
+interface Loaded extends Artwork {
+  readonly name: string;
+}
+let ARTWORK: Loaded | null = null;
+const listeners = new Set<() => void>();
+const subscribe = (fn: () => void) => (listeners.add(fn), () => listeners.delete(fn));
+function setArtwork(a: Loaded | null) {
+  ARTWORK = a;
+  listeners.forEach((fn) => fn());
+}
+const useArtwork = () => useSyncExternalStore(subscribe, () => ARTWORK, () => null);
+
+async function readArtwork(file: File): Promise<Loaded> {
+  if (!file.type.startsWith('image/')) throw new Error('Choose a picture: PNG, JPG or WebP. For a video, use a still from it.');
+  const img = new Image();
+  img.src = URL.createObjectURL(file);
+  await img.decode();
+  return { image: img, width: img.naturalWidth, height: img.naturalHeight, name: file.name };
+}
+
+/* ---------- The studio ---------- */
+
+type XY = { x: number; y: number };
+const toPx = (q: Quad, w: number, h: number, ox = 0, oy = 0) => q.map(([x, y]) => ({ x: ox + x * w, y: oy + y * h })) as [XY, XY, XY, XY];
+const CORNER_NAMES = ['Top-left', 'Top-right', 'Bottom-right', 'Bottom-left'];
+
+function inside(q: [XY, XY, XY, XY], p: XY): boolean {
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = q[i], b = q[(i + 1) % 4];
+    const cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+    if (cross !== 0) {
+      if (sign && Math.sign(cross) !== sign) return false;
+      sign = Math.sign(cross);
+    }
+  }
+  return true;
+}
+
+export function MockupStudio({
+  src,
+  title,
+  screen,
+  templateHref,
+  onClose,
+}: {
+  src: string;
+  title: string;
+  /** The screen's resolution, from its spec: sets the artwork's shape. */
+  screen: { width: number; height: number } | null;
+  /** Where to get the screen's template, for the "wrong shape" tip. */
+  templateHref?: string | null;
+  onClose: () => void;
+}) {
+  const admin = useOptionalAdminSession();
+  const art = useArtwork();
+  const [photo, setPhoto] = useState<HTMLImageElement | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [quad, setQuad] = useState<Quad | null>(null);
+  const [curve, setCurve] = useState(0);
+  const [from, setFrom] = useState<'mine' | 'shared' | 'guess' | null>(null);
+  const [fit, setFit] = useState<Fit>('fill');
+  const [glare, setGlare] = useState(true);
+  const [artError, setArtError] = useState<string | null>(null);
+  const [saving, setSaving] = useState<'idle' | 'busy' | 'saved' | 'failed'>('idle');
+  const [busy, setBusy] = useState(false);
+  const [drag, setDrag] = useState<{ kind: 'corner'; i: number } | { kind: 'move'; start: XY; startQuad: Quad } | null>(null);
+  const [loupe, setLoupe] = useState<XY | null>(null);
+  const [dropping, setDropping] = useState(false);
+  const stage = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const lens = useRef<HTMLCanvasElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  const screenRatio = screen ? screen.width / screen.height : null;
+
+  /* Load the photo, then the corners to start from. */
+  useEffect(() => {
+    let live = true;
+    loadImage(src)
+      .then((img) => {
+        if (!live) return;
+        setPhoto(img);
+        const start = cornersFor(src);
+        if (start.placement) {
+          setQuad(start.placement.corners);
+          setCurve(start.placement.curve);
+          setFrom(start.from);
+        } else {
+          setQuad(guessQuad(img.naturalWidth, img.naturalHeight, screenRatio));
+          setFrom('guess');
+        }
+      })
+      .catch(() => live && setFailed(true));
+    return () => {
+      live = false;
+    };
+  }, [src, screenRatio]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = overflow;
+    };
+  }, [onClose]);
+
+  useEffect(() => {
+    const el = stage.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setBox({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  /* Where the photo sits in the stage (contained, centred). */
+  const view = useMemo(() => {
+    if (!photo || !box.w || !box.h) return null;
+    const k = Math.min(box.w / photo.naturalWidth, box.h / photo.naturalHeight);
+    const w = photo.naturalWidth * k;
+    const h = photo.naturalHeight * k;
+    return { x: (box.w - w) / 2, y: (box.h - h) / 2, w, h };
+  }, [photo, box]);
+
+  const ratioOf = useCallback((q: [XY, XY, XY, XY]) => screenRatio ?? quadRatio(q), [screenRatio]);
+
+  /* Draw the preview: the photo, the artwork on the screen, and the outline while there's no artwork or a corner is moving. */
+  useEffect(() => {
+    const c = canvas.current;
+    if (!c || !photo || !view || !quad) return;
+    const dpr = window.devicePixelRatio || 1;
+    c.width = Math.round(view.w * dpr);
+    c.height = Math.round(view.h * dpr);
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.drawImage(photo, 0, 0, view.w, view.h);
+    const q = toPx(quad, view.w, view.h);
+    if (art) {
+      drawArtwork(ctx, art, q, ratioOf(q), fit, drag ? 10 : 18, curve);
+      if (glare) {
+        ctx.save();
+        ctx.beginPath();
+        screenOutline(q, curve).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+        ctx.closePath();
+        ctx.clip();
+        ctx.globalAlpha = 0.14;
+        ctx.globalCompositeOperation = 'screen';
+        ctx.drawImage(photo, 0, 0, view.w, view.h);
+        ctx.restore();
+      }
+    }
+    if (!art || drag) {
+      ctx.save();
+      ctx.beginPath();
+      screenOutline(q, curve).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+      ctx.closePath();
+      if (!art) {
+        ctx.fillStyle = 'rgba(40,97,253,0.18)';
+        ctx.fill();
+      }
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#fff';
+      ctx.stroke();
+      ctx.restore();
+    }
+  }, [photo, view, quad, curve, art, fit, glare, drag, ratioOf]);
+
+  /* The magnifier while a corner is dragged: the photo, 3× around the corner. */
+  useEffect(() => {
+    const l = lens.current;
+    if (!l || !photo || !view || !loupe) return;
+    const size = 132;
+    const dpr = window.devicePixelRatio || 1;
+    l.width = size * dpr;
+    l.height = size * dpr;
+    const ctx = l.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const zoom = 3;
+    const px = (loupe.x / view.w) * photo.naturalWidth;
+    const py = (loupe.y / view.h) * photo.naturalHeight;
+    const span = (size / zoom) * (photo.naturalWidth / view.w);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, size, size);
+    ctx.drawImage(photo, px - span / 2, py - span / 2, span, span, 0, 0, size, size);
+    ctx.strokeStyle = '#2861FD';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(size / 2, 0);
+    ctx.lineTo(size / 2, size);
+    ctx.moveTo(0, size / 2);
+    ctx.lineTo(size, size / 2);
+    ctx.stroke();
+  }, [loupe, photo, view]);
+
+  /* Dragging */
+  const pointIn = (e: { clientX: number; clientY: number }): XY | null => {
+    const el = canvas.current;
+    if (!el || !view) return null;
+    const r = el.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+  const clamp = (n: number) => Math.min(1, Math.max(0, n));
+  const changed = (q: Quad) => {
+    setQuad(q);
+    setFrom('mine');
+    setSaving('idle');
+  };
+  const onCornerDown = (i: number) => (e: ReactPointerEvent) => {
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    setDrag({ kind: 'corner', i });
+    const p = pointIn(e);
+    if (p) setLoupe(p);
+  };
+  const onStageDown = (e: ReactPointerEvent) => {
+    if (!quad || !view) return;
+    const p = pointIn(e);
+    if (!p || !inside(toPx(quad, view.w, view.h), p)) return;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    setDrag({ kind: 'move', start: p, startQuad: quad });
+  };
+  const onMove = (e: ReactPointerEvent) => {
+    if (!drag || !quad || !view) return;
+    const p = pointIn(e);
+    if (!p) return;
+    if (drag.kind === 'corner') {
+      const next = quad.map((c, k) => (k === drag.i ? [clamp(p.x / view.w), clamp(p.y / view.h)] : c)) as unknown as Quad;
+      changed(next);
+      setLoupe({ x: clamp(p.x / view.w) * view.w, y: clamp(p.y / view.h) * view.h });
+    } else {
+      const dx = (p.x - drag.start.x) / view.w;
+      const dy = (p.y - drag.start.y) / view.h;
+      changed(drag.startQuad.map(([x, y]) => [x + dx, y + dy]) as unknown as Quad);
+    }
+  };
+  const onUp = () => {
+    if (drag && quad) keepMyCorners(src, { corners: quad, curve });
+    setDrag(null);
+    setLoupe(null);
+  };
+  const onCornerKey = (i: number) => (e: ReactKeyboardEvent) => {
+    if (!quad || !view) return;
+    const step = (e.shiftKey ? 10 : 1);
+    const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    const next = quad.map((c, k) => (k === i ? [clamp(c[0] + d[0] / view.w), clamp(c[1] + d[1] / view.h)] : c)) as unknown as Quad;
+    changed(next);
+    keepMyCorners(src, { corners: next, curve });
+  };
+
+  /* Artwork in */
+  const takeFile = async (file: File | undefined) => {
+    if (!file) return;
+    setArtError(null);
+    try {
+      setArtwork(await readArtwork(file));
+    } catch (err) {
+      setArtError(err instanceof Error && err.message.startsWith('Choose') ? err.message : 'That picture couldn’t be opened. Try a PNG or JPG.');
+    }
+  };
+
+  /* Mock-up out: the full-size photo, the artwork drawn finely, as a JPEG. */
+  const download = async () => {
+    if (!photo || !quad || !art) return;
+    setBusy(true);
+    try {
+      const out = document.createElement('canvas');
+      out.width = photo.naturalWidth;
+      out.height = photo.naturalHeight;
+      const ctx = out.getContext('2d');
+      if (!ctx) throw new Error('no canvas');
+      ctx.drawImage(photo, 0, 0);
+      const q = toPx(quad, out.width, out.height);
+      drawArtwork(ctx, art, q, ratioOf(q), fit, 36, curve);
+      if (glare) {
+        ctx.save();
+        ctx.beginPath();
+        screenOutline(q, curve).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+        ctx.closePath();
+        ctx.clip();
+        ctx.globalAlpha = 0.14;
+        ctx.globalCompositeOperation = 'screen';
+        ctx.drawImage(photo, 0, 0);
+        ctx.restore();
+      }
+      const blob = await new Promise<Blob | null>((res) => out.toBlob(res, 'image/jpeg', 0.92));
+      if (!blob) throw new Error('no image');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${title.replace(/[\\/:*?"<>|]+/g, '').trim() || 'Screen'} – mock-up.jpg`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+    } catch {
+      setArtError('The mock-up couldn’t be saved from this photo. Try again, or take a screenshot of the preview.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveForEveryone = async () => {
+    if (!quad) return;
+    setSaving('busy');
+    try {
+      await api.putContent(`mockup:${photoId(src)}`, { src: photoPath(src), corners: quad, curve });
+      setSharedCorners(src, { corners: quad, curve });
+      keepMyCorners(src, null);
+      setFrom('shared');
+      setSaving('saved');
+    } catch {
+      setSaving('failed');
+    }
+  };
+  const reset = () => {
+    if (!photo) return;
+    keepMyCorners(src, null);
+    const shared = sharedCornersFor(src);
+    setQuad(shared?.corners ?? guessQuad(photo.naturalWidth, photo.naturalHeight, screenRatio));
+    setCurve(shared?.curve ?? 0);
+    setFrom(shared ? 'shared' : 'guess');
+    setSaving('idle');
+  };
+
+  const artRatio = art ? art.width / art.height : null;
+  const mismatch = art && screen && artRatio && screenRatio ? Math.abs(artRatio - screenRatio) / screenRatio > 0.04 : false;
+  const shape = (r: number) => (r > 1.05 ? 'landscape' : r < 0.95 ? 'portrait' : 'square');
+  const btn = 'inline-flex h-10 items-center justify-center rounded-full px-4 text-body-sm font-semibold';
+
+  return createPortal(
+    <div className="fixed inset-0 z-modal flex bg-[rgba(6,12,28,0.88)] p-0 sm:p-4" role="dialog" aria-modal="true" aria-label={`Mock-up studio: ${title}`}>
+      <div className="flex min-h-0 w-full flex-col overflow-hidden bg-bg shadow-3 sm:rounded-3xl lg:flex-row">
+        {/* Stage */}
+        <div
+          className={`relative min-h-[45vh] flex-1 bg-[#0b1020] ${dropping ? 'ring-4 ring-inset ring-accent' : ''}`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDropping(true);
+          }}
+          onDragLeave={() => setDropping(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDropping(false);
+            void takeFile(e.dataTransfer.files[0]);
+          }}
+        >
+          <div ref={stage} className="absolute inset-3 sm:inset-6">
+            {failed ? (
+              <p className="flex h-full items-center justify-center text-body-md text-white/80">This photo couldn’t be loaded for a mock-up.</p>
+            ) : !photo || !view || !quad ? (
+              <p className="flex h-full items-center justify-center text-body-md text-white/70">Loading the photo…</p>
+            ) : (
+              <div className="absolute" style={{ left: view.x, top: view.y, width: view.w, height: view.h }}>
+                <canvas
+                  ref={canvas}
+                  className={`h-full w-full touch-none ${drag?.kind === 'move' ? 'cursor-grabbing' : 'cursor-grab'}`}
+                  style={{ width: view.w, height: view.h }}
+                  onPointerDown={onStageDown}
+                  onPointerMove={onMove}
+                  onPointerUp={onUp}
+                  onPointerCancel={onUp}
+                  aria-label="The photo with your artwork on the screen. Drag inside the screen to move it."
+                />
+                {toPx(quad, view.w, view.h).map((p, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    aria-label={`${CORNER_NAMES[i]} corner of the screen. Use the arrow keys to move it.`}
+                    onPointerDown={onCornerDown(i)}
+                    onPointerMove={onMove}
+                    onPointerUp={onUp}
+                    onPointerCancel={onUp}
+                    onKeyDown={onCornerKey(i)}
+                    className="absolute flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 touch-none items-center justify-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
+                    style={{ left: p.x, top: p.y, cursor: 'crosshair' }}
+                  >
+                    <span className="h-3.5 w-3.5 rounded-full border-2 border-white bg-accent shadow-[0_0_0_2px_rgba(6,12,28,0.6)]" />
+                  </button>
+                ))}
+                {loupe ? (
+                  <canvas
+                    ref={lens}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute h-[132px] w-[132px] rounded-full border-2 border-white shadow-3"
+                    style={{ left: Math.min(view.w - 140, Math.max(8, loupe.x + 24)), top: Math.max(8, loupe.y - 156) }}
+                  />
+                ) : null}
+              </div>
+            )}
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close the mock-up studio" className="absolute right-3 top-3 z-[1] flex h-10 w-10 items-center justify-center rounded-full bg-[rgba(6,12,28,0.75)] text-body-lg text-white hover:bg-[rgba(6,12,28,0.95)]">
+            ✕
+          </button>
+        </div>
+
+        {/* Panel */}
+        <aside className="flex max-h-[55vh] w-full shrink-0 flex-col gap-5 overflow-y-auto border-t border-border p-5 lg:max-h-none lg:w-[340px] lg:border-l lg:border-t-0">
+          <div>
+            <span className="text-label-md font-semibold uppercase text-accent">Mock-up studio</span>
+            <h2 className="text-body-lg font-semibold text-fg">{title}</h2>
+            {screen ? <p className="text-body-sm text-fg-muted">Screen: {screen.width} × {screen.height} px, {shape(screen.width / screen.height)}</p> : null}
+          </div>
+
+          <section className="flex flex-col gap-2" aria-labelledby="mk-art">
+            <h3 id="mk-art" className="text-body-sm font-semibold text-fg">1. Your artwork</h3>
+            <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="sr-only" onChange={(e) => void takeFile(e.target.files?.[0] ?? undefined)} />
+            {art ? (
+              <div className="flex items-center gap-3 rounded-xl border border-border p-2.5">
+                {/* eslint-disable-next-line @next/next/no-img-element -- the visitor's own file */}
+                <img src={(art.image as HTMLImageElement).src} alt="" className="h-12 w-16 shrink-0 rounded object-cover" />
+                <span className="flex min-w-0 flex-col">
+                  <span className="truncate text-body-sm font-semibold text-fg">{art.name}</span>
+                  <span className="text-[12px] text-fg-muted">{art.width} × {art.height} px</span>
+                </span>
+                <button type="button" onClick={() => fileInput.current?.click()} className="ml-auto text-body-sm font-semibold text-accent hover:underline">Change</button>
+              </div>
+            ) : (
+              <button type="button" onClick={() => fileInput.current?.click()} className="flex flex-col items-center gap-1 rounded-xl border-2 border-dashed border-border-strong px-4 py-5 text-center hover:border-accent">
+                <span className="text-body-sm font-semibold text-fg">Choose a picture of your ad</span>
+                <span className="text-[12px] text-fg-muted">Or drop it on the photo. PNG, JPG or WebP.</span>
+              </button>
+            )}
+            {artError ? <p role="alert" className="text-body-sm text-danger-fg">{artError}</p> : null}
+            {mismatch && art && screen ? (
+              <p className="rounded-xl bg-warning-bg px-3 py-2 text-[12.5px] text-warning-fg">
+                Your artwork is {shape(art.width / art.height)} ({art.width} × {art.height}); this screen is {shape(screen.width / screen.height)} ({screen.width} × {screen.height}). It’s {fit === 'fill' ? 'cropped' : 'shown with black bars'} here. For the campaign, supply it at the screen’s size{templateHref ? <>: <a href={templateHref} className="font-semibold underline">get the template</a></> : ''}.
+              </p>
+            ) : null}
+            {art ? <p className="text-[12px] text-fg-subtle">Your artwork stays loaded: open any other screen photo and choose “Mock up your brand” to see it there.</p> : null}
+          </section>
+
+          <section className="flex flex-col gap-2" aria-labelledby="mk-corners">
+            <h3 id="mk-corners" className="text-body-sm font-semibold text-fg">2. The screen’s corners</h3>
+            <p className="text-[12.5px] text-fg-muted">
+              {from === 'shared'
+                ? 'Set by Primedia for this photo. Drag a corner if it needs adjusting.'
+                : from === 'mine'
+                  ? 'Your corners, kept in this browser.'
+                  : 'Drag the four dots onto the corners of the screen. A magnifier helps you place them; drag inside to move the whole screen.'}
+            </p>
+            <label className="flex flex-col gap-1 text-body-sm text-fg">
+              <span className="flex justify-between">
+                <span>Curved screen</span>
+                <span className="text-fg-muted">{curve === 0 ? 'Flat' : `${Math.round(Math.abs(curve) * 100)}% ${curve > 0 ? '⌣' : '⌢'}`}</span>
+              </span>
+              <input
+                type="range"
+                min={-100}
+                max={100}
+                step={1}
+                value={Math.round(curve * 100)}
+                onChange={(e) => {
+                  const c = Number(e.target.value) / 100;
+                  setCurve(c);
+                  setFrom('mine');
+                  setSaving('idle');
+                  if (quad) keepMyCorners(src, { corners: quad, curve: c });
+                }}
+                onDoubleClick={() => setCurve(0)}
+                className="accent-[var(--color-accent)]"
+                aria-describedby="mk-curve-help"
+              />
+              <span id="mk-curve-help" className="text-[12px] text-fg-subtle">For round screens: bends the artwork to follow the curve. Double-click for flat.</span>
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={reset} className={`${btn} border border-border-strong text-fg hover:border-fg`}>Reset</button>
+              {admin?.isAdmin ? (
+                <button type="button" onClick={() => void saveForEveryone()} disabled={saving === 'busy' || from === 'shared'} className={`${btn} border border-border-strong text-fg hover:border-fg disabled:opacity-50`}>
+                  {saving === 'busy' ? 'Saving…' : saving === 'saved' ? 'Saved for everyone ✓' : 'Save corners for everyone'}
+                </button>
+              ) : null}
+            </div>
+            {saving === 'failed' ? <p role="alert" className="text-body-sm text-danger-fg">The corners couldn’t be saved. Check you’re signed in as an admin.</p> : null}
+          </section>
+
+          <section className="flex flex-col gap-2" aria-labelledby="mk-look">
+            <h3 id="mk-look" className="text-body-sm font-semibold text-fg">3. How it sits</h3>
+            <div className="flex rounded-full bg-bg-subtle p-1" role="group" aria-label="Fit">
+              {(['fill', 'fit'] as const).map((f) => (
+                <button key={f} type="button" aria-pressed={fit === f} onClick={() => setFit(f)} className={`h-8 flex-1 rounded-full text-body-sm font-semibold ${fit === f ? 'bg-bg text-fg shadow-1' : 'text-fg-muted'}`}>
+                  {f === 'fill' ? 'Fill the screen' : 'Show it all'}
+                </button>
+              ))}
+            </div>
+            <label className="flex items-center gap-2 text-body-sm text-fg">
+              <input type="checkbox" checked={glare} onChange={(e) => setGlare(e.target.checked)} className="h-4 w-4 accent-[var(--color-accent)]" />
+              Screen glare, for a real-life look
+            </label>
+          </section>
+
+          <div className="mt-auto flex flex-col gap-2">
+            <button type="button" onClick={() => void download()} disabled={!art || !photo || busy} className={`${btn} h-11 bg-accent text-fg-on-accent hover:bg-accent-hover disabled:opacity-50`}>
+              {busy ? 'Making the mock-up…' : 'Download mock-up'}
+            </button>
+            <p className="text-[12px] text-fg-subtle">A full-size JPEG, for presentations. Mock-ups are illustrative; the screen’s spec sheet has the exact sizes.</p>
+          </div>
+        </aside>
+      </div>
+    </div>,
+    document.body,
+  );
+}

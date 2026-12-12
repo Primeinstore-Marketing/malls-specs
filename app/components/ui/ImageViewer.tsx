@@ -7,11 +7,14 @@ import { getAssets } from '@/lib/catalogue';
 import { specHref, useLiveData } from '@/lib/liveData';
 import { getScreenSize } from '@/lib/malls';
 import { screensFor, sheetHref } from '@/lib/portal/screens';
+import { MockupStudio } from './MockupStudio';
 
 /**
  * A small picture you can click to see it large. When it's of a screen
  * (`specId`), the viewer also offers the spec page, the spec sheet (PDF) and
  * the After Effects template. With no photo, it shows the screen's shape.
+ * A photo can also be opened in the mock-up studio, to see a brand's
+ * artwork on the screen ("Mock up your brand").
  *
  * Inside a <label> (e.g. a checkbox row) the click opens the viewer without
  * toggling the row.
@@ -78,8 +81,11 @@ function Viewer({ src, title, detail, note, specId, packageCode, onClose }: { sr
   const sheet = files.find((a) => a.mimeType === 'application/pdf');
   const template = files.find((a) => /aftereffects/i.test(a.mimeType) || /\.aep$/i.test(a.filename));
   const size = spec ? getScreenSize(spec) : null;
+  const [studio, setStudio] = useState(false);
 
   useEffect(() => {
+    // While the studio is open, Escape is the studio's.
+    if (studio) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
     const overflow = document.body.style.overflow;
@@ -88,9 +94,12 @@ function Viewer({ src, title, detail, note, specId, packageCode, onClose }: { sr
       window.removeEventListener('keydown', onKey);
       document.body.style.overflow = overflow;
     };
-  }, [onClose]);
+  }, [onClose, studio]);
 
   const btn = 'inline-flex h-10 items-center gap-1.5 rounded-full px-4 text-body-sm font-semibold';
+  if (studio && src) {
+    return <MockupStudio src={src} title={title} screen={size ? { width: size.width, height: size.height } : null} templateHref={template ? sheetHref(template) : null} onClose={() => setStudio(false)} />;
+  }
   return createPortal(
     <div className="fixed inset-0 z-modal flex items-center justify-center bg-[rgba(6,12,28,0.8)] p-3 sm:p-8" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-label={title} className="flex max-h-full w-full max-w-5xl flex-col overflow-hidden rounded-3xl bg-bg shadow-3" onClick={(e) => e.stopPropagation()}>
@@ -120,11 +129,18 @@ function Viewer({ src, title, detail, note, specId, packageCode, onClose }: { sr
             </span>
             {note ? <span className="text-[12px] text-fg-subtle">{note}</span> : null}
           </div>
-          {spec ? (
+          {spec || src ? (
             <div className="flex flex-wrap gap-2">
-              <Link href={specHref(spec.id, live)} target="_blank" className={`${btn} border border-border-strong text-fg hover:border-fg`}>
-                View spec ↗
-              </Link>
+              {src ? (
+                <button type="button" onClick={() => setStudio(true)} className={`${btn} bg-brand-surface text-brand-on-surface hover:opacity-90`}>
+                  <span aria-hidden="true">✦</span> Mock up your brand
+                </button>
+              ) : null}
+              {spec ? (
+                <Link href={specHref(spec.id, live)} target="_blank" className={`${btn} border border-border-strong text-fg hover:border-fg`}>
+                  View spec ↗
+                </Link>
+              ) : null}
               {sheet ? (
                 <a href={sheetHref(sheet)} download={sheet.filename} className={`${btn} border border-border-strong text-fg hover:border-fg`}>
                   Spec sheet (PDF)

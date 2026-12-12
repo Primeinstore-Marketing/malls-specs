@@ -3,6 +3,7 @@ import { applyDeckData, applyMallContent } from './insights';
 import type { MallContent, PhotoRightsStatus } from './insights';
 import { applyClients } from './portal/seed';
 import { applySites } from './sites';
+import { applyMockupContent } from './mockup';
 import type { Client } from './portal/types';
 
 /**
@@ -11,6 +12,7 @@ import type { Client } from './portal/types';
  *   mall:<id>     a mall's audience, packages and photos (MallContent)
  *   client:<id>   a client and their contact (Client)
  *   photo-rights  { statuses: { "<photo src>": "cleared" | ... } }
+ *   mockup:<id>   where the screen is in a photo, for the mock-up studio (lib/mockup.ts)
  *   deck-malls, deck-images, photo-register, screen-photos
  *                 the proposal deck's data, which is not kept in the code
  */
@@ -25,6 +27,7 @@ export function applyContent(list: readonly LiveContentRecord[] = []) {
   const rights = (list.find((r) => r.key === 'photo-rights')?.data as { statuses?: Record<string, PhotoRightsStatus> } | undefined)?.statuses ?? {};
   applyMallContent(malls, rights);
   applyClients(list.filter((r) => r.key.startsWith('client:')).map((r) => r.data as Client));
+  applyMockupContent(list);
 }
 
 /** When (and whether) an admin last saved this key. */

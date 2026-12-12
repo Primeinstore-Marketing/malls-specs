@@ -274,8 +274,8 @@ export function PortalAccount() {
   const links: [string, string][] = [
     ['/portal', 'Sales workspace'],
     ['/portal/new', 'New proposal'],
+    ['/insights/one-pager', 'New one-pager'],
     ['/portal/new?kind=sitelist', 'New site list'],
-    ['/portal/new?kind=ratecard', 'New rate card'],
     ['/portal/clients', 'Client contacts'],
     ['/insights', 'Audience insights'],
     ['/portal/photos', 'Photo rights'],
@@ -340,6 +340,7 @@ export function PortalAccount() {
 /** Phone menu on portal pages: just the pages, big and tappable. */
 const NAV_ICONS: Record<string, React.ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
+  page: <><path d="M6 3h9l4 4v14H6Z" /><path d="M14 3v5h5M9 13h7M9 17h5" /></>,
   tag: <><path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9Z" /><circle cx="7.5" cy="7.5" r="1.5" /></>,
   list: <><path d="M8 6h13M8 12h13M8 18h13" /><path d="M3 6h.01M3 12h.01M3 18h.01" /></>,
   home: <><path d="m3 10 9-7 9 7" /><path d="M5 9v11h14V9" /></>,
@@ -355,7 +356,7 @@ const NAV_ICONS: Record<string, React.ReactNode> = {
 /** The sales app's menu: grouped by job, the current page highlighted. A fixed column on desktop, the drawer on phones. */
 export function PortalDrawer() {
   const { userId } = usePortalState();
-  const { isAdmin } = useAdminSession();
+  const { isAdmin, canEditMallData } = useAdminSession();
   const pathname = usePathname();
   const [search, setSearch] = useState('');
   useEffect(() => setSearch(window.location.search), [pathname]);
@@ -363,10 +364,10 @@ export function PortalDrawer() {
   const sales = user?.role === 'sales';
   const groups: [string, [string, string, string][]][] = user
     ? [
-        ...(sales ? ([['Create', [['/portal/new', 'New proposal', 'plus'], ['/portal/new?kind=sitelist', 'New site list', 'list'], ['/portal/new?kind=ratecard', 'New rate card', 'tag']]]] as [string, [string, string, string][]][]) : []),
+        ...(sales ? ([['Create', [['/portal/new', 'New proposal', 'plus'], ['/insights/one-pager', 'New one-pager', 'page'], ['/portal/new?kind=sitelist', 'New site list', 'list']]]] as [string, [string, string, string][]][]) : []),
         ['Work', [['/portal', sales ? 'Workspace' : 'My campaigns', 'home'], ...(sales ? ([['/portal/clients', 'Client contacts', 'users']] as [string, string, string][]) : [])]],
         ['Explore', [['/explorer', 'Media Explorer', 'screen'], ['/insights', 'Insights', 'chart'], ['/', 'Screen specs and map', 'map']]],
-        ['Manage', [['/portal/photos', 'Photo rights', 'photo'], ...(isAdmin ? ([['/admin/malls', 'Site admin', 'gear']] as [string, string, string][]) : []), ['/account', 'Your account', 'person']]],
+        ['Manage', [...(canEditMallData ? ([['/insights/data', 'Mall data', 'chart']] as [string, string, string][]) : []), ['/portal/photos', 'Photo rights', 'photo'], ...(isAdmin ? ([['/admin/malls', 'Site admin', 'gear']] as [string, string, string][]) : []), ['/account', 'Your account', 'person']]],
       ]
     : [['', [['/sign-in', 'Sign in', 'person'], ['/', 'Screen specs and map', 'map']]]];
   const isOn = (href: string) => {

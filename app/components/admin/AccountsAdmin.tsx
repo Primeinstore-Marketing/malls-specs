@@ -80,6 +80,7 @@ function Row({ a, me, onChanged }: { a: ManagedAccount; me: boolean; onChanged: 
         <span className={fieldLabel}>Role</span>
         <select className={field} value={role} disabled={me} onChange={(e) => setRole(e.target.value as AccountRole)}>
           <option value="sales">Sales</option>
+          <option value="insights">Insights</option>
           <option value="admin">Admin</option>
         </select>
         <span className="text-body-sm text-fg-subtle">&nbsp;</span>
@@ -179,6 +180,7 @@ function NewAccount({ onCreated }: { onCreated: () => void }) {
           <span className={fieldLabel}>Role</span>
           <select className={field} value={role} onChange={(e) => setRole(e.target.value as AccountRole)}>
             <option value="sales">Sales</option>
+            <option value="insights">Insights</option>
             <option value="admin">Admin</option>
           </select>
         </label>
@@ -186,7 +188,7 @@ function NewAccount({ onCreated }: { onCreated: () => void }) {
           {state === 'saving' ? 'Adding…' : 'Add'}
         </button>
       </div>
-      <p className="text-body-sm text-fg-muted">Sales can build and send proposals and keep client contacts up to date. Admins can also edit malls, screens, photos and accounts. A temporary password is made for them to change when they first sign in.</p>
+      <p className="text-body-sm text-fg-muted">Sales can build and send proposals and keep client contacts up to date. Insights keep each mall’s data accurate (shoppers, footfall, recall, where its screens stand) in Mall data. Admins can do all of that and also edit malls, screens, photos and accounts. A temporary password is made for them to change when they first sign in.</p>
       {state !== 'idle' && state !== 'saving' ? <p className="text-body-sm text-danger-fg">{state}</p> : null}
       {handover ? <Handover {...handover} onDone={() => setHandover(null)} /> : null}
     </section>

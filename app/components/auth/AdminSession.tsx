@@ -18,7 +18,7 @@ import type { PortalUser } from '@/lib/portal/types';
 
 /** The workspace's view of an account. */
 function asPortalUser(a: AdminProfile): PortalUser {
-  return { id: `a-${a.id}`, name: a.name || a.email, email: a.email, role: 'sales', title: a.title || (a.role === 'admin' ? 'Primedia Malls' : 'Sales, Primedia Malls') };
+  return { id: `a-${a.id}`, name: a.name || a.email, email: a.email, role: 'sales', title: a.title || (a.role === 'admin' ? 'Primedia Malls' : a.role === 'insights' ? 'Insights, Primedia Malls' : 'Sales, Primedia Malls') };
 }
 
 type SessionStatus = 'checking' | 'signed-out' | 'signed-in';
@@ -32,6 +32,8 @@ interface AdminSessionValue {
   readonly isAdmin: boolean;
   /** Signed in at all, admin or sales. */
   readonly isSignedIn: boolean;
+  /** May change mall data (Mall data page): the insights team and admins. */
+  readonly canEditMallData: boolean;
   /** On a temporary password: must choose their own before anything else. */
   readonly mustChangePassword: boolean;
   /** After a profile or password change. */
@@ -119,6 +121,7 @@ export function AdminSessionProvider({ children }: { children: ReactNode }) {
       account: admin,
       isAdmin: status === 'signed-in' && admin?.role === 'admin' && !admin.mustChangePassword,
       isSignedIn: status === 'signed-in' && Boolean(admin),
+      canEditMallData: status === 'signed-in' && (admin?.role === 'admin' || admin?.role === 'insights') && !admin?.mustChangePassword,
       mustChangePassword: status === 'signed-in' && Boolean(admin?.mustChangePassword),
       setAccount,
       available: apiConfigured,
@@ -130,6 +133,11 @@ export function AdminSessionProvider({ children }: { children: ReactNode }) {
   );
 
   return <AdminSessionContext.Provider value={value}>{children}</AdminSessionContext.Provider>;
+}
+
+/** The admin session where there is one; null on pages outside the app shell (e.g. a client's proposal page). */
+export function useOptionalAdminSession(): AdminSessionValue | null {
+  return useContext(AdminSessionContext);
 }
 
 export function useAdminSession(): AdminSessionValue {

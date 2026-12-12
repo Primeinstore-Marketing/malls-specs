@@ -47,7 +47,7 @@ export function SignInDialog() {
       setEmail('');
       close();
       // From the home or sign-in page, go to Site admin (admins) or the workspace (sales); elsewhere stay put.
-      if (pathname === '/' || pathname.startsWith('/sign-in')) router.push(account.role === 'admin' ? '/admin/malls' : '/portal');
+      if (pathname === '/' || pathname.startsWith('/sign-in')) router.push(account.role === 'admin' ? '/admin/malls' : account.role === 'insights' ? '/insights/data' : '/portal');
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Sign-in failed. Try again.');
     } finally {

@@ -44,7 +44,7 @@ function Details() {
         </label>
       </div>
       <p className="text-body-sm text-fg-muted">
-        Email: <strong className="text-fg">{account.email}</strong> · {account.role === 'admin' ? 'Admin' : 'Sales'}. Clients see your name, title and email on proposals. To change your email, ask an admin.
+        Email: <strong className="text-fg">{account.email}</strong> · {account.role === 'admin' ? 'Admin' : account.role === 'insights' ? 'Insights' : 'Sales'}. Clients see your name, title and email on proposals. To change your email, ask an admin.
       </p>
       {state !== 'idle' && state !== 'saving' ? (
         <p role="status" className={`text-body-sm ${state === 'saved' ? 'text-success-fg' : 'text-danger-fg'}`}>{state === 'saved' ? 'Saved.' : state}</p>

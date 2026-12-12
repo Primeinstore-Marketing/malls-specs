@@ -87,7 +87,7 @@ interface Pic {
 }
 
 /** Fetches a picture and crops it to the shape it will fill (so it never stretches), as a JPEG. */
-async function picture(url: string, w: number, h: number): Promise<Pic | null> {
+export async function picture(url: string, w: number, h: number): Promise<Pic | null> {
   try {
     const res = await fetch(url, { mode: 'cors' });
     if (!res.ok) return null;
@@ -123,7 +123,7 @@ async function firstPicture(urls: readonly string[], w: number, h: number): Prom
 }
 
 /** A logo PNG as data, kept to its own shape. */
-async function logo(path: string): Promise<string | null> {
+export async function logo(path: string): Promise<string | null> {
   try {
     const res = await fetch(withBasePath(path));
     if (!res.ok) return null;
@@ -135,7 +135,7 @@ async function logo(path: string): Promise<string | null> {
     return null;
   }
 }
-const LOGO_RATIO = 1307.8 / 274.8;
+export const LOGO_RATIO = 1307.8 / 274.8;
 
 /* ---------- The proposal, as the deck needs it ---------- */
 
@@ -778,8 +778,14 @@ export async function buildDeck(c: Campaign, user: PortalUser, catalogue: Catalo
   }
 
   const fileName = `${c.name.replace(/[\\/:*?"<>|]+/g, '').trim() || 'Proposal'} — Primedia Malls ${w.noun}.pptx`;
-  // pptxgenjs writes folder entries into the zip; OneDrive and SharePoint can refuse
-  // such files, so they're taken out before the download.
+  return { blob: await pptxBlob(pptx), fileName, slides: snapshotSlides(pptx) };
+}
+
+/**
+ * The finished .pptx file. pptxgenjs writes folder entries into the zip;
+ * OneDrive and SharePoint can refuse such files, so they're taken out.
+ */
+export async function pptxBlob(pptx: { write: (o: { outputType: 'arraybuffer' }) => Promise<unknown> }): Promise<Blob> {
   const raw = (await pptx.write({ outputType: 'arraybuffer' })) as ArrayBuffer;
   const { default: JSZip } = await import('jszip');
   const src = await JSZip.loadAsync(raw);
@@ -788,8 +794,7 @@ export async function buildDeck(c: Campaign, user: PortalUser, catalogue: Catalo
   for (const [name, entry] of Object.entries(src.files)) {
     if (!entry.dir) zip.file(name, await entry.async('uint8array'), { createFolders: false });
   }
-  const blob = await zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', compression: 'DEFLATE' });
-  return { blob, fileName, slides: snapshotSlides(pptx) };
+  return zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', compression: 'DEFLATE' });
 }
 
 /** Saves a file built in the browser. */
