@@ -565,7 +565,22 @@ export function MockupStudio({
                   <span className="truncate text-body-sm font-semibold text-fg">{art.name}</span>
                   <span className="text-[12px] text-fg-muted">{art.width} × {art.height} px</span>
                 </span>
-                <button type="button" onClick={() => fileInput.current?.click()} className="ml-auto text-body-sm font-semibold text-accent hover:underline">Change</button>
+                <span className="ml-auto flex shrink-0 flex-col items-end gap-1">
+                  <button type="button" onClick={() => fileInput.current?.click()} className="text-body-sm font-semibold text-accent hover:underline">Change</button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setArtwork(null);
+                      setArtError(null);
+                      setMaking(false);
+                      if (fileInput.current) fileInput.current.value = '';
+                    }}
+                    className="text-body-sm font-semibold text-danger-fg hover:underline"
+                    aria-label={`Remove ${art.name}`}
+                  >
+                    Remove
+                  </button>
+                </span>
               </div>
             ) : (
               <button type="button" onClick={() => fileInput.current?.click()} className="flex flex-col items-center gap-1 rounded-xl border-2 border-dashed border-border-strong px-4 py-5 text-center hover:border-accent">
@@ -606,7 +621,7 @@ export function MockupStudio({
                 Your artwork is {shape(art.width / art.height)} ({art.width} × {art.height}); this screen is {shape(screen.width / screen.height)} ({screen.width} × {screen.height}). It’s {fit === 'fill' ? 'cropped' : 'shown with black bars'} here. For the campaign, supply it at the screen’s size{templateHref ? <>: <a href={templateHref} className="font-semibold underline">get the template</a></> : ''}.
               </p>
             ) : null}
-            {art ? <p className="text-[12px] text-fg-subtle">Your artwork stays loaded: open any other screen photo and choose “Mock up your brand” to see it there.</p> : null}
+            {art ? <p className="text-[12px] text-fg-subtle">Your artwork stays loaded: open any other screen photo and choose “Mock up your brand” to see it there. Remove it to start again.</p> : null}
           </section>
 
           <section className="flex flex-col gap-2" aria-labelledby="mk-corners">
