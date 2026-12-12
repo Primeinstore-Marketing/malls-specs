@@ -39,13 +39,18 @@ export interface SavedCorners {
   readonly corners: Quad;
   /** For curved (cylinder) screens, −1 to 1; 0 or unset is flat. */
   readonly curve?: number;
+  /** Screens of several panels: each panel's own corners, in the spec's panel order. */
+  readonly panels?: readonly Quad[];
 }
 
-/** Where the screen is: its corners and how curved it is. */
+/** Where the screen is: its corners and how curved it is; for a screen of several panels, each panel's corners. */
 export interface Placement {
   readonly corners: Quad;
   readonly curve: number;
+  readonly panels?: readonly Quad[] | null;
 }
+
+const panelsOf = (v: unknown): readonly Quad[] | null => (Array.isArray(v) && v.length > 1 && v.length <= 40 && v.every(isQuad) ? (v as Quad[]) : null);
 
 let SHARED = new Map<string, SavedCorners>();
 
@@ -70,7 +75,7 @@ function readLocal(): Record<string, Placement | Quad> {
 }
 
 const asPlacement = (v: Placement | Quad | undefined): Placement | null =>
-  isQuad(v) ? { corners: v, curve: 0 } : v && isQuad(v.corners) ? { corners: v.corners, curve: Number(v.curve) || 0 } : null;
+  isQuad(v) ? { corners: v, curve: 0 } : v && isQuad(v.corners) ? { corners: v.corners, curve: Number(v.curve) || 0, panels: panelsOf(v.panels) } : null;
 
 function isQuad(q: unknown): q is Quad {
   return Array.isArray(q) && q.length === 4 && q.every((p) => Array.isArray(p) && p.length === 2 && p.every((n) => typeof n === 'number' && Number.isFinite(n)));
@@ -87,7 +92,7 @@ export function cornersFor(src: string): { placement: Placement | null; from: 'm
 
 export function sharedCornersFor(src: string): Placement | null {
   const s = SHARED.get(photoId(src));
-  return s ? { corners: s.corners, curve: Number(s.curve) || 0 } : null;
+  return s ? { corners: s.corners, curve: Number(s.curve) || 0, panels: panelsOf(s.panels) } : null;
 }
 
 export function keepMyCorners(src: string, p: Placement | null) {
@@ -103,7 +108,7 @@ export function keepMyCorners(src: string, p: Placement | null) {
 
 /** After an admin saves: everyone's copy of this page has it straight away. */
 export function setSharedCorners(src: string, p: Placement) {
-  SHARED.set(photoId(src), { src: photoPath(src), corners: p.corners, curve: p.curve });
+  SHARED.set(photoId(src), { src: photoPath(src), corners: p.corners, curve: p.curve, ...(p.panels ? { panels: p.panels } : {}) });
 }
 
 /**
@@ -296,4 +301,60 @@ export async function loadImage(src: string): Promise<HTMLImageElement> {
   img.src = url;
   await img.decode();
   return img;
+}
+
+/* ---------- Screens of several panels ---------- */
+
+/** One panel of a screen, in the artwork's pixels (from the spec's screen layout). */
+export interface PanelRect {
+  readonly label: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Each panel's corners, laid out inside the whole screen's corners as the
+ * spec's layout places it (so staggered panels start staggered). The user
+ * then moves any panel that hangs differently in the photo.
+ */
+export function layoutPanels(outer: Quad, panels: readonly PanelRect[], width: number, height: number): Quad[] {
+  const at = (u: number, v: number): Pt => {
+    const [tl, tr, br, bl] = outer;
+    const top = [tl[0] + (tr[0] - tl[0]) * u, tl[1] + (tr[1] - tl[1]) * u];
+    const bot = [bl[0] + (br[0] - bl[0]) * u, bl[1] + (br[1] - bl[1]) * u];
+    return [top[0] + (bot[0] - top[0]) * v, top[1] + (bot[1] - top[1]) * v];
+  };
+  return panels.map((p) => {
+    const u0 = p.x / width, u1 = (p.x + p.width) / width, v0 = p.y / height, v1 = (p.y + p.height) / height;
+    return [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)] as Quad;
+  });
+}
+
+/**
+ * The artwork cut into its panels: first fitted to the whole canvas (the
+ * spec's size) as the template does, then each panel's part cut out.
+ */
+export function panelArtworks(art: Artwork, fit: Fit, panels: readonly PanelRect[], width: number, height: number): Artwork[] {
+  const k = Math.min(1, 2400 / Math.max(width, height));
+  const W = Math.max(1, Math.round(width * k));
+  const H = Math.max(1, Math.round(height * k));
+  const whole = document.createElement('canvas');
+  whole.width = W;
+  whole.height = H;
+  const ctx = whole.getContext('2d');
+  if (!ctx) return [];
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+  const s = fit === 'fill' ? Math.max(W / art.width, H / art.height) : Math.min(W / art.width, H / art.height);
+  const dw = art.width * s, dh = art.height * s;
+  ctx.drawImage(art.image, (W - dw) / 2, (H - dh) / 2, dw, dh);
+  return panels.map((p) => {
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(p.width * k));
+    c.height = Math.max(1, Math.round(p.height * k));
+    c.getContext('2d')?.drawImage(whole, p.x * k, p.y * k, p.width * k, p.height * k, 0, 0, c.width, c.height);
+    return { image: c, width: c.width, height: c.height };
+  });
 }

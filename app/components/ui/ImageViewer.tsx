@@ -98,7 +98,7 @@ function Viewer({ src, title, detail, note, specId, packageCode, onClose }: { sr
 
   const btn = 'inline-flex h-10 items-center gap-1.5 rounded-full px-4 text-body-sm font-semibold';
   if (studio && src) {
-    return <MockupStudio src={src} title={title} specId={resolvedId ?? null} screen={size ? { width: size.width, height: size.height } : null} templateHref={template ? sheetHref(template) : null} onClose={() => setStudio(false)} />;
+    return <MockupStudio src={src} title={title} specId={resolvedId ?? null} layout={spec?.screenLayout?.panels ?? null} screen={size ? { width: size.width, height: size.height } : null} templateHref={template ? sheetHref(template) : null} onClose={() => setStudio(false)} />;
   }
   return createPortal(
     <div className="fixed inset-0 z-modal flex items-center justify-center bg-[rgba(6,12,28,0.8)] p-3 sm:p-8" onClick={onClose}>

@@ -4,10 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '@/lib/api';
-import { cornersFor, drawArtwork, guessQuad, keepMyCorners, loadImage, photoId, photoPath, quadRatio, screenOutline, setSharedCorners, sharedCornersFor } from '@/lib/mockup';
-import type { Artwork, Fit, Quad } from '@/lib/mockup';
+import { cornersFor, drawArtwork, guessQuad, keepMyCorners, layoutPanels, loadImage, panelArtworks, photoId, photoPath, quadRatio, screenOutline, setSharedCorners, sharedCornersFor } from '@/lib/mockup';
+import type { Artwork, Fit, PanelRect, Quad } from '@/lib/mockup';
 import { useOptionalAdminSession } from '@/components/auth/AdminSession';
-import { detectScreens } from '@/lib/screenDetect';
+import { detectNear, detectScreens } from '@/lib/screenDetect';
 import type { Quad as PxQuad } from '@/lib/screenDetect';
 import { AdMakerPanel, hasLastAd, refitLastAd } from './AdMakerPanel';
 import { MockupToProposal } from './MockupToProposal';
@@ -128,9 +128,12 @@ export function MockupStudio({
   title,
   screen,
   specId = null,
+  layout = null,
   templateHref,
   onClose,
 }: {
+  /** Screens of several panels (from the spec's screen layout): each panel in the artwork's pixels. */
+  layout?: readonly PanelRect[] | null;
   src: string;
   title: string;
   /** The screen in the photo, for mock-ups added to a proposal. */
@@ -147,6 +150,11 @@ export function MockupStudio({
   const [failed, setFailed] = useState(false);
   const [quad, setQuad] = useState<Quad | null>(null);
   const [curve, setCurve] = useState(0);
+  /** Panel by panel: each panel's corners (null: the whole screen as one). */
+  const [panels, setPanels] = useState<readonly Quad[] | null>(null);
+  const [sel, setSel] = useState(0);
+  const [snapNote, setSnapNote] = useState<string | null>(null);
+  const multi = Boolean(layout && layout.length > 1 && screen);
   const [from, setFrom] = useState<'mine' | 'shared' | 'guess' | 'found' | null>(null);
   const [finding, setFinding] = useState<'idle' | 'busy'>('idle');
   const [found, setFound] = useState<{ quads: Quad[]; at: number; usedAi: boolean } | null>(null);
@@ -177,10 +185,13 @@ export function MockupStudio({
         if (start.placement) {
           setQuad(start.placement.corners);
           setCurve(start.placement.curve);
+          setPanels(start.placement.panels && layout && start.placement.panels.length === layout.length ? start.placement.panels : null);
           setFrom(start.from);
         } else {
           setQuad(guessQuad(img.naturalWidth, img.naturalHeight, screenRatio));
           setFrom('guess');
+          // A screen of several panels isn't one rectangle: the user places it, then snaps the panels.
+          if (layout && layout.length > 1) return;
           // No corners yet: look for the screen straight away, from the photo alone (quick, no AI).
           setFinding('busy');
           void nextFrame()
@@ -200,7 +211,7 @@ export function MockupStudio({
     return () => {
       live = false;
     };
-  }, [src, screenRatio]);
+  }, [src, screenRatio, layout]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -232,7 +243,37 @@ export function MockupStudio({
 
   const ratioOf = useCallback((q: [XY, XY, XY, XY]) => screenRatio ?? quadRatio(q), [screenRatio]);
 
-  /* Draw the preview: the photo, the artwork on the screen, and the outline while there's no artwork or a corner is moving. */
+  /* The artwork cut into the screen's panels, for panel by panel. */
+  const crops = useMemo(
+    () => (art && panels && layout && screen && panels.length === layout.length ? panelArtworks(art, fit, layout, screen.width, screen.height) : null),
+    [art, fit, panels, layout, screen],
+  );
+
+  /** Draws the artwork on the screen (whole, or panel by panel) over the photo already on `ctx`, at W × H. */
+  const paint = useCallback(
+    (ctx: CanvasRenderingContext2D, img: HTMLImageElement, W: number, H: number, steps: number) => {
+      if (!quad || !art) return;
+      const shapes = panels && crops ? panels.map((p, i) => ({ q: toPx(p, W, H), c: 0, crop: crops[i] })) : [{ q: toPx(quad, W, H), c: curve, crop: null as Artwork | null }];
+      for (const { q, c, crop } of shapes) {
+        if (crop) drawArtwork(ctx, crop, q, crop.width / crop.height, 'fill', Math.max(6, Math.round(steps / 2)), 0);
+        else drawArtwork(ctx, art, q, ratioOf(q), fit, steps, c);
+        if (glare) {
+          ctx.save();
+          ctx.beginPath();
+          screenOutline(q, c).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+          ctx.closePath();
+          ctx.clip();
+          ctx.globalAlpha = 0.14;
+          ctx.globalCompositeOperation = 'screen';
+          ctx.drawImage(img, 0, 0, W, H);
+          ctx.restore();
+        }
+      }
+    },
+    [quad, art, panels, crops, curve, fit, glare],
+  );
+
+  /* Draw the preview: the photo, the artwork on the screen, and the outlines while there's no artwork, a corner is moving, or panels are being placed. */
   useEffect(() => {
     const c = canvas.current;
     if (!c || !photo || !view || !quad) return;
@@ -243,37 +284,45 @@ export function MockupStudio({
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.drawImage(photo, 0, 0, view.w, view.h);
-    const q = toPx(quad, view.w, view.h);
-    if (art) {
-      drawArtwork(ctx, art, q, ratioOf(q), fit, drag ? 10 : 18, curve);
-      if (glare) {
-        ctx.save();
-        ctx.beginPath();
-        screenOutline(q, curve).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
-        ctx.closePath();
-        ctx.clip();
-        ctx.globalAlpha = 0.14;
-        ctx.globalCompositeOperation = 'screen';
-        ctx.drawImage(photo, 0, 0, view.w, view.h);
-        ctx.restore();
-      }
-    }
-    if (!art || drag) {
+    paint(ctx, photo, view.w, view.h, drag ? 10 : 18);
+    const outline = (q: [XY, XY, XY, XY], c0: number, strong: boolean, fill: boolean) => {
       ctx.save();
       ctx.beginPath();
-      screenOutline(q, curve).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+      screenOutline(q, c0).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
       ctx.closePath();
-      if (!art) {
-        ctx.fillStyle = 'rgba(40,97,253,0.18)';
+      if (fill) {
+        ctx.fillStyle = strong ? 'rgba(40,97,253,0.3)' : 'rgba(40,97,253,0.16)';
         ctx.fill();
       }
-      ctx.setLineDash([6, 4]);
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = '#fff';
+      ctx.setLineDash(strong ? [] : [6, 4]);
+      ctx.lineWidth = strong ? 2 : 1.5;
+      ctx.strokeStyle = strong ? '#2861FD' : '#fff';
       ctx.stroke();
       ctx.restore();
+    };
+    if (panels && layout) {
+      panels.forEach((p, i) => {
+        const q = toPx(p, view.w, view.h);
+        if (!art || drag || i === sel) outline(q, 0, i === sel, !art);
+        // The panel's name, so it's clear which part of the artwork goes where.
+        const cx = (q[0].x + q[1].x + q[2].x + q[3].x) / 4;
+        const cy = (q[0].y + q[1].y + q[2].y + q[3].y) / 4;
+        if (!art || i === sel) {
+          const label = layout[i]?.label.split(' ·')[0] ?? `P${i + 1}`;
+          ctx.font = '600 12px system-ui, sans-serif';
+          const tw = ctx.measureText(label).width + 12;
+          ctx.fillStyle = i === sel ? '#2861FD' : 'rgba(6,12,28,0.75)';
+          ctx.fillRect(cx - tw / 2, cy - 10, tw, 20);
+          ctx.fillStyle = '#fff';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, cx, cy);
+        }
+      });
+    } else if (!art || drag) {
+      outline(toPx(quad, view.w, view.h), curve, false, !art);
     }
-  }, [photo, view, quad, curve, art, fit, glare, drag, ratioOf]);
+  }, [photo, view, quad, curve, art, drag, panels, sel, layout, paint]);
 
   /* The magnifier while a corner is dragged: the photo, 3× around the corner. */
   useEffect(() => {
@@ -311,10 +360,17 @@ export function MockupStudio({
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   };
   const clamp = (n: number) => Math.min(1, Math.max(0, n));
+  /** The corners being moved: the selected panel's, or the whole screen's. */
+  const activeQuad: Quad | null = panels ? panels[sel] ?? null : quad;
   const changed = (q: Quad) => {
-    setQuad(q);
+    if (panels) setPanels(panels.map((p, i) => (i === sel ? q : p)));
+    else setQuad(q);
     setFrom('mine');
     setSaving('idle');
+  };
+  const keep = (next: { quad?: Quad; panels?: readonly Quad[] | null; curve?: number } = {}) => {
+    const q = next.quad ?? quad;
+    if (q) keepMyCorners(src, { corners: q, curve: next.curve ?? curve, panels: next.panels !== undefined ? next.panels : panels });
   };
   const onCornerDown = (i: number) => (e: ReactPointerEvent) => {
     e.preventDefault();
@@ -326,16 +382,25 @@ export function MockupStudio({
   const onStageDown = (e: ReactPointerEvent) => {
     if (!quad || !view) return;
     const p = pointIn(e);
-    if (!p || !inside(toPx(quad, view.w, view.h), p)) return;
+    if (!p) return;
+    let target = activeQuad;
+    if (panels) {
+      // Click a panel to pick it (the picked one first, where panels overlap).
+      const hit = inside(toPx(panels[sel], view.w, view.h), p) ? sel : panels.findIndex((q) => inside(toPx(q, view.w, view.h), p));
+      if (hit < 0) return;
+      setSel(hit);
+      target = panels[hit];
+    } else if (!inside(toPx(quad, view.w, view.h), p)) return;
+    if (!target) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    setDrag({ kind: 'move', start: p, startQuad: quad });
+    setDrag({ kind: 'move', start: p, startQuad: target });
   };
   const onMove = (e: ReactPointerEvent) => {
-    if (!drag || !quad || !view) return;
+    if (!drag || !activeQuad || !view) return;
     const p = pointIn(e);
     if (!p) return;
     if (drag.kind === 'corner') {
-      const next = quad.map((c, k) => (k === drag.i ? [clamp(p.x / view.w), clamp(p.y / view.h)] : c)) as unknown as Quad;
+      const next = activeQuad.map((c, k) => (k === drag.i ? [clamp(p.x / view.w), clamp(p.y / view.h)] : c)) as unknown as Quad;
       changed(next);
       setLoupe({ x: clamp(p.x / view.w) * view.w, y: clamp(p.y / view.h) * view.h });
     } else {
@@ -345,19 +410,20 @@ export function MockupStudio({
     }
   };
   const onUp = () => {
-    if (drag && quad) keepMyCorners(src, { corners: quad, curve });
+    if (drag) keep();
     setDrag(null);
     setLoupe(null);
   };
   const onCornerKey = (i: number) => (e: ReactKeyboardEvent) => {
-    if (!quad || !view) return;
+    if (!activeQuad || !view) return;
     const step = (e.shiftKey ? 10 : 1);
     const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
     if (!d) return;
     e.preventDefault();
-    const next = quad.map((c, k) => (k === i ? [clamp(c[0] + d[0] / view.w), clamp(c[1] + d[1] / view.h)] : c)) as unknown as Quad;
+    const next = activeQuad.map((c, k) => (k === i ? [clamp(c[0] + d[0] / view.w), clamp(c[1] + d[1] / view.h)] : c)) as unknown as Quad;
     changed(next);
-    keepMyCorners(src, { corners: next, curve });
+    if (panels) keep({ panels: panels.map((p, k) => (k === sel ? next : p)) });
+    else keep({ quad: next });
   };
 
   /* Artwork in */
@@ -381,19 +447,7 @@ export function MockupStudio({
     const ctx = out.getContext('2d');
     if (!ctx) throw new Error('no canvas');
     ctx.drawImage(photo, 0, 0, out.width, out.height);
-    const q = toPx(quad, out.width, out.height);
-    drawArtwork(ctx, art, q, ratioOf(q), fit, 36, curve);
-    if (glare) {
-      ctx.save();
-      ctx.beginPath();
-      screenOutline(q, curve).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
-      ctx.closePath();
-      ctx.clip();
-      ctx.globalAlpha = 0.14;
-      ctx.globalCompositeOperation = 'screen';
-      ctx.drawImage(photo, 0, 0, out.width, out.height);
-      ctx.restore();
-    }
+    paint(ctx, photo, out.width, out.height, 36);
     const blob = await new Promise<Blob | null>((res) => out.toBlob(res, 'image/jpeg', 0.9));
     if (!blob) throw new Error('no image');
     return { blob, width: out.width, height: out.height };
@@ -418,18 +472,59 @@ export function MockupStudio({
     }
   };
 
+  /** Each panel laid out inside the whole screen's corners, as the spec places it. */
+  const relay = (outer: Quad): Quad[] | null => (layout && screen ? layoutPanels(outer, layout, screen.width, screen.height) : null);
+  const panelMode = (on: boolean) => {
+    if (!quad) return;
+    const next = on ? relay(quad) : null;
+    setPanels(next);
+    setSel(0);
+    setFrom('mine');
+    setSaving('idle');
+    keep({ panels: next });
+  };
+
+  /** Each panel snapped to the edges in the photo near where it's laid out now. */
+  const snapPanels = async () => {
+    if (!photo || !panels || !layout) return;
+    setFinding('busy');
+    await nextFrame();
+    try {
+      const p = photoPixels(photo);
+      if (!p) return;
+      const W = p.px.width, H = p.px.height;
+      let moved = 0;
+      const next = panels.map((q, i) => {
+        const r = layout[i] ? layout[i].width / layout[i].height : null;
+        const hit = detectNear(p.px, q.map(([x, y]) => [x * W, y * H]) as unknown as PxQuad, r);
+        if (!hit) return q;
+        moved += 1;
+        return hit.quad.map(([x, y]) => [Math.min(1, Math.max(0, x / W)), Math.min(1, Math.max(0, y / H))]) as unknown as Quad;
+      });
+      setPanels(next);
+      setFrom('mine');
+      setSaving('idle');
+      keep({ panels: next });
+      setSnapNote(moved ? `Snapped ${moved} of ${next.length} panels to the photo. Check each one; drag any that are off.` : 'No panel edges stood out near the panels. Drag them into place.');
+    } finally {
+      setFinding('idle');
+    }
+  };
+
   const findScreen = async () => {
     if (!photo) return;
     setFinding('busy');
     try {
       const r = await findScreens(photo, screenRatio, Boolean(admin?.isSignedIn));
       if (r.quads.length) {
+        const nextPanels = panels ? relay(r.quads[0]) : null;
         setQuad(r.quads[0]);
+        setPanels(nextPanels);
         setCurve(0);
         setFrom('found');
         setSaving('idle');
         setFound({ quads: r.quads, at: 0, usedAi: r.usedAi });
-        keepMyCorners(src, { corners: r.quads[0], curve: 0 });
+        keep({ quad: r.quads[0], curve: 0, panels: nextPanels });
       } else {
         setFound({ quads: [], at: 0, usedAi: r.usedAi });
       }
@@ -440,18 +535,20 @@ export function MockupStudio({
   const tryAnother = () => {
     if (!found || found.quads.length < 2) return;
     const at = (found.at + 1) % found.quads.length;
+    const nextPanels = panels ? relay(found.quads[at]) : null;
     setFound({ ...found, at });
     setQuad(found.quads[at]);
+    setPanels(nextPanels);
     setFrom('found');
-    keepMyCorners(src, { corners: found.quads[at], curve });
+    keep({ quad: found.quads[at], panels: nextPanels });
   };
 
   const saveForEveryone = async () => {
     if (!quad) return;
     setSaving('busy');
     try {
-      await api.putContent(`mockup:${photoId(src)}`, { src: photoPath(src), corners: quad, curve });
-      setSharedCorners(src, { corners: quad, curve });
+      await api.putContent(`mockup:${photoId(src)}`, { src: photoPath(src), corners: quad, curve, ...(panels ? { panels } : {}) });
+      setSharedCorners(src, { corners: quad, curve, panels });
       keepMyCorners(src, null);
       setFrom('shared');
       setSaving('saved');
@@ -465,6 +562,8 @@ export function MockupStudio({
     const shared = sharedCornersFor(src);
     setQuad(shared?.corners ?? guessQuad(photo.naturalWidth, photo.naturalHeight, screenRatio));
     setCurve(shared?.curve ?? 0);
+    setPanels(shared?.panels && layout && shared.panels.length === layout.length ? shared.panels : null);
+    setSel(0);
     setFrom(shared ? 'shared' : 'guess');
     setSaving('idle');
     setFound(null);
@@ -514,11 +613,11 @@ export function MockupStudio({
                   onPointerCancel={onUp}
                   aria-label="The photo with your artwork on the screen. Drag inside the screen to move it."
                 />
-                {toPx(quad, view.w, view.h).map((p, i) => (
+                {activeQuad && toPx(activeQuad, view.w, view.h).map((p, i) => (
                   <button
                     key={i}
                     type="button"
-                    aria-label={`${CORNER_NAMES[i]} corner of the screen. Use the arrow keys to move it.`}
+                    aria-label={`${CORNER_NAMES[i]} corner of ${panels && layout ? layout[sel]?.label ?? 'the panel' : 'the screen'}. Use the arrow keys to move it.`}
                     onPointerDown={onCornerDown(i)}
                     onPointerMove={onMove}
                     onPointerUp={onUp}
@@ -637,6 +736,36 @@ export function MockupStudio({
                   ? 'Your corners, kept in this browser.'
                   : 'Drag the four dots onto the corners of the screen. A magnifier helps you place them; drag inside to move the whole screen.'}
             </p>
+            {multi && layout ? (
+              <div className="flex flex-col gap-2 rounded-xl bg-bg-subtle p-3">
+                <span className="text-[12.5px] text-fg-muted">This screen has {layout.length} panels. Place the whole screen first, then fit each panel where it hangs.</span>
+                <div className="flex rounded-full bg-bg p-1" role="group" aria-label="Place">
+                  {([false, true] as const).map((on) => (
+                    <button key={String(on)} type="button" aria-pressed={Boolean(panels) === on} onClick={() => panelMode(on)} className={`h-8 flex-1 rounded-full text-body-sm font-semibold ${Boolean(panels) === on ? 'bg-accent text-fg-on-accent' : 'text-fg-muted'}`}>
+                      {on ? 'Panel by panel' : 'Whole screen'}
+                    </button>
+                  ))}
+                </div>
+                {panels ? (
+                  <>
+                    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Panel">
+                      {layout.map((p, i) => (
+                        <button key={i} type="button" aria-pressed={sel === i} onClick={() => setSel(i)} className={`h-8 rounded-full px-3 text-[12.5px] font-semibold ${sel === i ? 'bg-accent text-fg-on-accent' : 'border border-border-strong bg-bg text-fg'}`}>
+                          {p.label.split(' ·')[0]}
+                        </button>
+                      ))}
+                    </div>
+                    <span className="text-[12px] text-fg-subtle">Click a panel (or pick it above), drag its four dots onto its corners, or drag inside it to move it.</span>
+                    <button type="button" onClick={() => void snapPanels()} disabled={finding === 'busy'} className={`${btn} border border-accent text-accent hover:bg-accent hover:text-fg-on-accent disabled:opacity-50`}>
+                      {finding === 'busy' ? 'Snapping…' : '✦ Snap each panel to the photo'}
+                    </button>
+                    {snapNote ? <span className="text-[12px] text-fg-muted" role="status">{snapNote}</span> : null}
+                    <button type="button" onClick={() => { setSnapNote(null); panelMode(true); }} className="self-start text-[12.5px] font-semibold text-accent hover:underline">Lay the panels out again from the whole screen</button>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+            {panels ? null : (
             <label className="flex flex-col gap-1 text-body-sm text-fg">
               <span className="flex justify-between">
                 <span>Curved screen</span>
@@ -653,7 +782,7 @@ export function MockupStudio({
                   setCurve(c);
                   setFrom('mine');
                   setSaving('idle');
-                  if (quad) keepMyCorners(src, { corners: quad, curve: c });
+                  keep({ curve: c });
                 }}
                 onDoubleClick={() => setCurve(0)}
                 className="accent-[var(--color-accent)]"
@@ -661,6 +790,7 @@ export function MockupStudio({
               />
               <span id="mk-curve-help" className="text-[12px] text-fg-subtle">For round screens: bends the artwork to follow the curve. Double-click for flat.</span>
             </label>
+            )}
             <div className="flex flex-wrap gap-2">
               <button type="button" onClick={() => void findScreen()} disabled={!photo || finding === 'busy'} className={`${btn} bg-accent text-fg-on-accent hover:bg-accent-hover disabled:opacity-50`}>
                 {finding === 'busy' ? 'Looking…' : '✦ Find the screen'}

@@ -271,13 +271,41 @@ export function detectScreens(px: Pixels, opts: { ratio?: number | null; hint?: 
   return out;
 }
 
+/**
+ * The screen near a rough quad only (a panel laid out from the screen's
+ * layout): searches close around it and returns the best match, or null if
+ * nothing there looks like a screen of that shape.
+ */
+export function detectNear(px: Pixels, near: Quad, ratio: number | null): Found | null {
+  const b = bbox(near);
+  const bw = b.x1 - b.x0, bh = b.y1 - b.y0;
+  const x0 = Math.max(0, Math.floor(b.x0 - bw * 0.35)), x1 = Math.min(px.width, Math.ceil(b.x1 + bw * 0.35));
+  const y0 = Math.max(0, Math.floor(b.y0 - bh * 0.3)), y1 = Math.min(px.height, Math.ceil(b.y1 + bh * 0.3));
+  if (x1 - x0 < 24 || y1 - y0 < 24) return null;
+  const crop = cropPixels(px, x0, y0, x1 - x0, y1 - y0);
+  const local = near.map(([x, y]) => [x - x0, y - y0]) as unknown as Quad;
+  // Stay close to where the panel was laid out: a snap fixes the edges, it doesn't jump to another shape.
+  let best: Found | null = null;
+  let bestRank = 0;
+  for (const f of search(crop, ratio, local, true)) {
+    const iou = overlap(f.quad, local);
+    if (iou < 0.6) continue;
+    const rank = f.score * iou * iou;
+    if (rank > bestRank) {
+      best = f;
+      bestRank = rank;
+    }
+  }
+  return best ? { quad: best.quad.map(([x, y]) => [x + x0, y + y0]) as unknown as Quad, score: best.score } : null;
+}
+
 function cropPixels(px: Pixels, x0: number, y0: number, w: number, h: number): Pixels {
   const data = new Uint8ClampedArray(w * h * 4);
   for (let y = 0; y < h; y++) data.set(px.data.subarray(((y0 + y) * px.width + x0) * 4, ((y0 + y) * px.width + x0 + w) * 4), y * w * 4);
   return { data, width: w, height: h };
 }
 
-function search(px: Pixels, ratio: number | null, hintPx: Quad | null): Found[] {
+function search(px: Pixels, ratio: number | null, hintPx: Quad | null, many = false): Found[] {
   const opts = { ratio, hint: hintPx };
   const scale = Math.min(1, MAX / Math.max(px.width, px.height));
   const { g, vivid, w, h } = gray(px, scale);
@@ -335,9 +363,10 @@ function search(px: Pixels, ratio: number | null, hintPx: Quad | null): Found[] 
   found.sort((x, y) => y.score - x.score);
   const out: Found[] = [];
   for (const f of found) {
-    if (out.some((o) => overlap(o.quad, f.quad) > 0.5)) continue;
+    // Distinct guesses, unless the caller wants every close variant to choose from.
+    if (!many && out.some((o) => overlap(o.quad, f.quad) > 0.5)) continue;
     out.push({ quad: f.quad.map(([x, y]) => [x / scale, y / scale]) as unknown as Quad, score: Math.min(1, f.score) });
-    if (out.length >= 6) break;
+    if (out.length >= (many ? 80 : 6)) break;
   }
   return out;
 }
