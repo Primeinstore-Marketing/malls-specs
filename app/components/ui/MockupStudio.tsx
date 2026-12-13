@@ -11,8 +11,7 @@ import { detectNear, detectScreens } from '@/lib/screenDetect';
 import type { Quad as PxQuad } from '@/lib/screenDetect';
 import { AdMakerPanel, hasLastAd, refitLastAd } from './AdMakerPanel';
 import { MockupToProposal } from './MockupToProposal';
-import { masterFor, readPsdMaster, setMaster, subscribeMasters } from '@/lib/mockupMaster';
-import type { MockupMaster } from '@/lib/mockupMaster';
+import { masterFor, removeMasterFor, saveMasterFromPsd, subscribeMasters } from '@/lib/mockupMaster';
 
 /*
  * The mock-up studio: a brand's artwork on a screen in its real photo, in
@@ -613,38 +612,17 @@ export function MockupStudio({
     setFound(null);
   };
   /* The screen's Photoshop master (admins) */
-  const dropFiles = (m: MockupMaster | { photo: string; overlay: string | null }) =>
-    Promise.allSettled([m.photo, m.overlay].filter((k): k is string => Boolean(k)).map((k) => api.deleteMaster(k)));
   const uploadPsd = async (file: File | undefined) => {
     if (!file || !specId) return;
     setMasterNote(null);
     setConfirmRemove(false);
-    setMasterBusy('Reading the PSD…');
-    const sent: { photo: string; overlay: string | null } = { photo: '', overlay: null };
     try {
-      const r = await readPsdMaster(file, layout && layout.length > 1 ? layout.length : 0);
-      setMasterBusy('Saving it for everyone…');
-      sent.photo = (await api.uploadMaster(specId, r.photo)).key;
-      sent.overlay = r.overlay ? (await api.uploadMaster(specId, r.overlay)).key : null;
-      const m: MockupMaster = {
-        photo: sent.photo,
-        overlay: sent.overlay,
-        width: r.width,
-        height: r.height,
-        corners: r.corners,
-        ...(r.panels ? { panels: r.panels } : {}),
-        ...(r.copies ? { copies: r.copies } : {}),
-        file: file.name,
-      };
-      await api.putContent(`master:${specId}`, m);
-      const old = master;
-      setMaster(specId, m);
+      const { summary } = await saveMasterFromPsd(specId, file, layout?.length ?? 0, (step) =>
+        setMasterBusy(step === 'reading' ? 'Reading the PSD…' : 'Saving it for everyone…'),
+      );
       setUseMaster(true);
-      if (old) void dropFiles(old);
-      const what = r.panels ? `${r.panels.length} panels` : r.copies ? `${r.copies.length + 1} screens` : 'the screen';
-      setMasterNote({ ok: true, text: `Saved for everyone: ${what}${r.overlay ? ', with what stands in front of it' : ''}.${r.notes.length ? ` ${r.notes.join(' ')}` : ''}` });
+      setMasterNote({ ok: true, text: `Saved for everyone: ${summary}` });
     } catch (err) {
-      if (sent.photo) void dropFiles(sent);
       setMasterNote({ ok: false, text: err instanceof Error ? err.message : 'The master couldn’t be saved.' });
     } finally {
       setMasterBusy(null);
@@ -656,9 +634,7 @@ export function MockupStudio({
     setMasterBusy('Removing…');
     setMasterNote(null);
     try {
-      await api.deleteContent(`master:${specId}`);
-      setMaster(specId, null);
-      void dropFiles(master);
+      await removeMasterFor(specId);
       setMasterNote({ ok: true, text: 'The master is removed. The studio is back on the photo.' });
     } catch (err) {
       setMasterNote({ ok: false, text: err instanceof Error ? err.message : 'The master couldn’t be removed.' });

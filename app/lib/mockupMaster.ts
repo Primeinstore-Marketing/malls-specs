@@ -13,6 +13,7 @@
  * Saved as content "master:<specId>" with the photo (JPEG) and the overlay
  * (PNG) in the file store. Anyone opening the studio on that screen gets it.
  */
+import { api } from './api';
 import type { LiveContentRecord } from './api';
 import type { Quad } from './mockup';
 
@@ -304,4 +305,57 @@ export async function readPsdMaster(file: File, panelCount: number): Promise<Rea
     ...(copies.length ? { copies } : {}),
     notes,
   };
+}
+
+/* ---------- Saving one ---------- */
+
+const dropFiles = (m: { photo: string; overlay: string | null }) =>
+  Promise.allSettled([m.photo, m.overlay].filter((k): k is string => Boolean(k)).map((k) => api.deleteMaster(k)));
+
+/**
+ * Reads a PSD, uploads its photo and overlay and saves it as the screen's
+ * master for everyone, replacing any master it had. Returns a one-line
+ * summary for the admin. Nothing is left behind if it fails.
+ */
+export async function saveMasterFromPsd(
+  specId: string,
+  file: File,
+  panelCount: number,
+  onStep?: (step: 'reading' | 'saving') => void,
+): Promise<{ master: MockupMaster; summary: string }> {
+  onStep?.('reading');
+  const r = await readPsdMaster(file, panelCount > 1 ? panelCount : 0);
+  onStep?.('saving');
+  const sent: { photo: string; overlay: string | null } = { photo: '', overlay: null };
+  try {
+    sent.photo = (await api.uploadMaster(specId, r.photo)).key;
+    sent.overlay = r.overlay ? (await api.uploadMaster(specId, r.overlay)).key : null;
+    const m: MockupMaster = {
+      photo: sent.photo,
+      overlay: sent.overlay,
+      width: r.width,
+      height: r.height,
+      corners: r.corners,
+      ...(r.panels ? { panels: r.panels } : {}),
+      ...(r.copies ? { copies: r.copies } : {}),
+      file: file.name,
+    };
+    await api.putContent(`master:${specId}`, m);
+    const old = masterFor(specId);
+    setMaster(specId, m);
+    if (old) void dropFiles(old);
+    const what = r.panels ? `${r.panels.length} panels` : r.copies ? `${r.copies.length + 1} screens` : 'the screen';
+    return { master: m, summary: `${what}${r.overlay ? ', with what stands in front of it' : ''}.${r.notes.length ? ` ${r.notes.join(' ')}` : ''}` };
+  } catch (err) {
+    if (sent.photo) void dropFiles(sent);
+    throw err;
+  }
+}
+
+/** Removes a screen's master for everyone. */
+export async function removeMasterFor(specId: string) {
+  const old = masterFor(specId);
+  await api.deleteContent(`master:${specId}`);
+  setMaster(specId, null);
+  if (old) void dropFiles(old);
 }
