@@ -4,7 +4,7 @@
  * screens at once; the studio draws its own, with its tools.
  */
 import { drawArtwork, panelArtworks, quadRatio, screenOutline } from './mockup';
-import type { Artwork, PanelRect, Quad } from './mockup';
+import type { Artwork, Fit, PanelRect, Quad } from './mockup';
 
 type XY = { x: number; y: number };
 const toPx = (q: Quad, w: number, h: number) => q.map(([x, y]) => ({ x: x * w, y: y * h })) as [XY, XY, XY, XY];
@@ -33,8 +33,8 @@ export function fitRatio(q: [XY, XY, XY, XY], screen: Scene['screen'], several: 
   return (s > 1.15 && r < 0.87) || (s < 0.87 && r > 1.15) ? 1 / s : s;
 }
 
-/** Draws the scene at W × H. With no artwork, the screen is outlined instead. */
-export function renderScene(ctx: CanvasRenderingContext2D, scene: Scene, art: Artwork | null, W: number, H: number, steps = 12) {
+/** Draws the scene at W × H, the whole ad on the screen (or filling it). With no artwork, the screen is outlined instead. */
+export function renderScene(ctx: CanvasRenderingContext2D, scene: Scene, art: Artwork | null, W: number, H: number, steps = 12, fit: Fit = 'fit') {
   ctx.drawImage(scene.photo, 0, 0, W, H);
   const several = Boolean(scene.layout && scene.layout.length > 1);
   const panels = scene.panels && scene.layout && scene.screen && scene.panels.length === scene.layout.length ? scene.panels : null;
@@ -60,9 +60,9 @@ export function renderScene(ctx: CanvasRenderingContext2D, scene: Scene, art: Ar
   }
 
   if (panels && scene.layout && scene.screen) {
-    const crops = panelArtworks(art, 'fill', scene.layout, scene.screen.width, scene.screen.height);
+    const crops = panelArtworks(art, fit, scene.layout, scene.screen.width, scene.screen.height);
     panels.forEach((p, i) => crops[i] && drawArtwork(ctx, crops[i], toPx(p, W, H), crops[i].width / crops[i].height, 'fill', Math.max(4, steps / 2), 0));
   }
-  for (const { q, c } of shapes) drawArtwork(ctx, art, q, fitRatio(q, scene.screen, several), 'fill', steps, c);
+  for (const { q, c } of shapes) drawArtwork(ctx, art, q, fitRatio(q, scene.screen, several), fit, steps, c);
   if (scene.overlay) ctx.drawImage(scene.overlay, 0, 0, W, H);
 }

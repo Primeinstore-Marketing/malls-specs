@@ -8,7 +8,7 @@ import { useLiveData } from '@/lib/liveData';
 import { getMalls, getScreenSize } from '@/lib/malls';
 import { cornersFor, loadImage } from '@/lib/mockup';
 import type { PanelRect } from '@/lib/mockup';
-import { masterFor, subscribeMasters } from '@/lib/mockupMaster';
+import { masterFor, openingFit, subscribeMasters } from '@/lib/mockupMaster';
 import { renderScene } from '@/lib/mockupRender';
 import type { Scene } from '@/lib/mockupRender';
 import { sheetHref } from '@/lib/portal/screens';
@@ -17,13 +17,15 @@ import type { Loaded } from '@/components/ui/MockupStudio';
 import { Page, RequireSignIn } from './ui';
 
 /**
- * Mock-ups in one step: drop the ad once and see it on every screen whose
- * placement is known (a Photoshop master, or corners Primedia has saved).
+ * Mock-ups in one step: choose the mall, drop the ad for it and see it on
+ * all its screens whose placement is known (a Photoshop master, or corners
+ * Primedia has saved). Each mall keeps its own ad.
  * A screen opens in the studio to download it or add it to a proposal.
  */
 
 interface Item {
   readonly id: string;
+  readonly mallId: string;
   readonly mall: string;
   readonly title: string;
   /** The photo the studio opens on. */
@@ -34,7 +36,6 @@ interface Item {
   readonly layout: readonly PanelRect[] | null;
   readonly screen: { width: number; height: number } | null;
   readonly template: string | null;
-  readonly text: string;
 }
 
 const norm = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '');
@@ -55,7 +56,8 @@ async function sceneFor(item: Item): Promise<Scene | null> {
   const m = masterFor(item.id);
   if (m) {
     const [photo, overlay] = await Promise.all([image(fileUrl(m.photo)), m.overlay ? image(fileUrl(m.overlay)) : Promise.resolve(null)]);
-    return { photo, overlay, corners: m.corners, curve: 0, panels: m.panels ?? null, copies: m.copies ?? [], layout: m.layout ?? item.layout, screen: m.size ?? item.screen };
+    const opening = overlay && !m.panels ? openingFit(overlay, m.corners) : null;
+    return { photo, overlay, corners: opening?.corners ?? m.corners, curve: opening?.curve ?? 0, panels: m.panels ?? null, copies: m.copies ?? [], layout: m.layout ?? item.layout, screen: m.size ?? item.screen };
   }
   const p = cornersFor(item.src).placement;
   if (!p) return null;
@@ -117,8 +119,10 @@ function Maker() {
   // Masters saved or removed while the page is open.
   const [version, setVersion] = useState(0);
   useEffect(() => subscribeMasters(() => setVersion((n) => n + 1)), []);
-  const art = useArtwork();
-  const [q, setQ] = useState('');
+  // One mall at a time: the ad dropped is for that mall's screens only.
+  const [mallId, setMallId] = useState('');
+  const artKey = `mall:${mallId}`;
+  const art = useArtwork(artKey);
   const [open, setOpen] = useState<Item | null>(null);
   const [dropping, setDropping] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -139,6 +143,7 @@ function Maker() {
         const template = files.find((a) => /aftereffects/i.test(a.mimeType) || /\.aep$/i.test(a.filename));
         out.push({
           id,
+          mallId: mall.id,
           mall: mall.name,
           title: spec.title,
           src,
@@ -147,7 +152,6 @@ function Maker() {
           layout: spec.screenLayout?.panels ?? null,
           screen: size ? { width: size.width, height: size.height } : null,
           template: template ? sheetHref(template) : null,
-          text: norm(`${mall.name} ${spec.title}`),
         });
       }
     }
@@ -156,8 +160,18 @@ function Maker() {
     return out.sort((a, b) => rank(a) - rank(b) || a.mall.localeCompare(b.mall) || a.title.localeCompare(b.title));
   }, [catalogue, version]);
 
-  const words = norm(q).split(/\s+/).filter(Boolean);
-  const shown = items.filter((i) => words.every((w) => i.text.includes(w)));
+  const malls = useMemo(() => {
+    const m = new Map<string, { id: string; name: string; ready: number; exact: number }>();
+    for (const i of items) {
+      const e = m.get(i.mallId) ?? { id: i.mallId, name: i.mall, ready: 0, exact: 0 };
+      if (i.ready) e.ready++;
+      if (i.exact) e.exact++;
+      m.set(i.mallId, e);
+    }
+    return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }, [items]);
+  const mall = malls.find((m) => m.id === mallId) ?? null;
+  const shown = mall ? items.filter((i) => i.mallId === mall.id) : [];
   const ready = shown.filter((i) => i.ready);
   const byHand = shown.filter((i) => !i.ready);
 
@@ -165,7 +179,7 @@ function Maker() {
     if (!file) return;
     setError(null);
     try {
-      setArtwork(await readArtwork(file));
+      setArtwork(artKey, await readArtwork(file));
     } catch (err) {
       setError(err instanceof Error && err.message.startsWith('Choose') ? err.message : 'That picture couldn’t be opened. Try a PNG or JPG.');
     } finally {
@@ -184,7 +198,6 @@ function Maker() {
         <span className="flex items-start gap-2 p-3">
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="truncate text-body-sm font-semibold text-fg">{i.title}</span>
-            <span className="truncate text-[12.5px] text-fg-muted">{i.mall}</span>
           </span>
           {i.exact ? <span className="inline-flex h-6 shrink-0 items-center rounded-full bg-success-bg px-2 text-[12px] font-semibold text-success-fg">Exact fit</span> : null}
         </span>
@@ -196,9 +209,50 @@ function Maker() {
     <Page>
       <header className="flex flex-col gap-2">
         <h1 className="text-display-lg text-fg">New mock-up</h1>
-        <p className="max-w-prose text-body-lg text-fg-muted">Drop the client’s ad and see it on every screen at once. Open one to download it or add it to a proposal.</p>
+        <p className="max-w-prose text-body-lg text-fg-muted">Choose the mall, drop the client’s ad for it and see it on all its screens at once. Open one to download it or add it to a proposal.</p>
       </header>
 
+      <label className="flex max-w-sm flex-col gap-1.5">
+        <span className="text-label-md font-semibold uppercase text-fg-muted">Mall</span>
+        <select
+          value={mallId}
+          onChange={(e) => {
+            setMallId(e.target.value);
+            setError(null);
+          }}
+          className="h-11 rounded-xl border border-border-strong bg-bg px-3 text-body-md text-fg outline-none focus:border-border-focus"
+        >
+          <option value="">Choose a mall…</option>
+          {malls.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.name}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      {!mall ? (
+        <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+          {malls.map((m) => (
+            <li key={m.id}>
+              <button
+                type="button"
+                onClick={() => setMallId(m.id)}
+                className="flex w-full items-center justify-between gap-3 rounded-2xl border border-border bg-bg p-4 text-left transition-colors hover:border-accent"
+              >
+                <span className="flex min-w-0 flex-col">
+                  <span className="truncate text-body-md font-semibold text-fg">{m.name}</span>
+                  <span className="text-[12.5px] text-fg-muted">
+                    {m.ready} {m.ready === 1 ? 'screen' : 'screens'} ready{m.exact ? ` · ${m.exact} exact fit` : ''}
+                  </span>
+                </span>
+                <span aria-hidden="true" className="text-xl text-fg-muted">→</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <>
       <input ref={input} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="sr-only" onChange={(e) => void take(e.target.files?.[0])} />
       <div
         onDragOver={(e) => {
@@ -226,15 +280,15 @@ function Maker() {
             <button type="button" onClick={() => input.current?.click()} className="inline-flex h-11 items-center rounded-full border border-border-strong bg-bg px-5 text-body-sm font-semibold text-fg hover:border-fg">
               Change the ad
             </button>
-            <button type="button" onClick={() => setArtwork(null)} className="inline-flex h-11 items-center rounded-full px-4 text-body-sm font-semibold text-danger-fg hover:bg-bg">
+            <button type="button" onClick={() => setArtwork(artKey, null)} className="inline-flex h-11 items-center rounded-full px-4 text-body-sm font-semibold text-danger-fg hover:bg-bg">
               Remove
             </button>
           </>
         ) : (
           <>
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="text-body-lg font-semibold text-fg">Drop the ad here</span>
-              <span className="text-body-sm text-fg-muted">A PNG or JPG of the artwork. It goes onto every screen below straight away.</span>
+              <span className="text-body-lg font-semibold text-fg">Drop the ad for {mall.name}</span>
+              <span className="text-body-sm text-fg-muted">A PNG or JPG of the artwork. It goes onto all {mall.name}’s screens below straight away, whole, never cropped.</span>
             </span>
             <button type="button" onClick={() => input.current?.click()} className="inline-flex h-11 items-center rounded-full bg-accent px-5 text-body-sm font-semibold text-fg-on-accent hover:bg-accent-hover">
               Choose the ad
@@ -244,25 +298,11 @@ function Maker() {
       </div>
       {error ? <p role="alert" className="-mt-2 text-body-sm text-danger-fg">{error}</p> : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <input
-          type="search"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Find a mall or screen"
-          aria-label="Find a mall or screen"
-          className="h-11 w-full max-w-sm rounded-full border border-border-strong bg-bg px-4 text-body-md text-fg outline-none focus:border-border-focus"
-        />
-        <p className="text-body-sm text-fg-muted">
-          {ready.length} {ready.length === 1 ? 'screen' : 'screens'} ready · {shown.filter((i) => i.exact).length} exact fit
-        </p>
-      </div>
+      <p className="text-body-sm text-fg-muted">
+        {ready.length} {ready.length === 1 ? 'screen' : 'screens'} ready · {shown.filter((i) => i.exact).length} exact fit
+      </p>
 
-      {ready.length ? (
-        <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">{ready.map(card)}</ul>
-      ) : (
-        <p className="text-body-md text-fg-muted">No screens match “{q}”.</p>
-      )}
+      {ready.length ? <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">{ready.map(card)}</ul> : null}
 
       {byHand.length ? (
         <section className="flex flex-col gap-3">
@@ -273,6 +313,8 @@ function Maker() {
           <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">{byHand.map(card)}</ul>
         </section>
       ) : null}
+        </>
+      )}
 
       {open ? (
         <MockupStudio

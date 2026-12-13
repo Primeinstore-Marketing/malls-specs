@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { getAssets } from '@/lib/catalogue';
 import { screenPhotos } from '@/lib/insights';
 import { specHref, useLiveData } from '@/lib/liveData';
-import { getMalls } from '@/lib/malls';
+import { getMalls, getScreenSize } from '@/lib/malls';
 import { masterFor, removeMasterFor, saveMasterFromPsd, subscribeMasters } from '@/lib/mockupMaster';
 import { AdminGate, primaryBtn, quietBtn } from './AdminGate';
 
@@ -22,6 +22,7 @@ interface Screen {
   readonly panels: number;
   /** Has a photo to make a master from. */
   readonly photo: boolean;
+  readonly size: { width: number; height: number } | null;
 }
 
 type Status =
@@ -91,7 +92,7 @@ function Masters() {
       const mall = mallOf.get(s.id) ?? OTHER;
       const list = groups.get(mall) ?? [];
       const photo = getAssets(s.mediaIds, catalogue).some((a) => a.kind === 'image') || screenPhotos(s.id).length > 0;
-      list.push({ id: s.id, mall: mall === OTHER ? '' : mall, title: s.title, panels: s.screenLayout?.panels?.length ?? 0, photo });
+      list.push({ id: s.id, mall: mall === OTHER ? '' : mall, title: s.title, panels: s.screenLayout?.panels?.length ?? 0, photo, size: getScreenSize(s) });
       groups.set(mall, list);
     }
     return [...groups]
@@ -149,7 +150,7 @@ function Masters() {
       const s = byId.get(r.specId);
       if (!s) continue;
       try {
-        const { summary } = await saveMasterFromPsd(s.id, r.file, s.panels, (step) => update(r.key, { status: { kind: step } }));
+        const { summary } = await saveMasterFromPsd(s.id, r.file, s.panels, (step) => update(r.key, { status: { kind: step } }), s.size);
         update(r.key, { status: { kind: 'done', text: `Saved: ${summary}` } });
       } catch (err) {
         update(r.key, { status: { kind: 'failed', text: err instanceof Error ? err.message : 'It couldn’t be saved.' } });

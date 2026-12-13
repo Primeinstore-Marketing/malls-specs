@@ -296,6 +296,10 @@ export function drawArtwork(ctx: CanvasRenderingContext2D, art: Artwork, quad: r
     ctx.closePath();
     ctx.fillStyle = averageColour(art);
     ctx.fill();
+    // A hair beyond the edge too, so strips of a curved screen meet without a line.
+    ctx.strokeStyle = ctx.fillStyle;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
     ctx.restore();
   }
   for (let i = 0; i < steps; i++) {

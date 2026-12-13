@@ -7,11 +7,14 @@ import { api, fileUrl } from '@/lib/api';
 import { cornersFor, drawArtwork, guessQuad, keepMyCorners, layoutPanels, loadImage, panelArtworks, photoId, photoPath, quadRatio, screenOutline, setSharedCorners, sharedCornersFor } from '@/lib/mockup';
 import type { Artwork, Fit, PanelRect, Quad } from '@/lib/mockup';
 import { useOptionalAdminSession } from '@/components/auth/AdminSession';
+import type { Catalogue } from '@data-model';
+import { useLiveData } from '@/lib/liveData';
+import { getMallForSpec } from '@/lib/malls';
 import { detectNear, detectScreens } from '@/lib/screenDetect';
 import type { Quad as PxQuad } from '@/lib/screenDetect';
 import { AdMakerPanel, hasLastAd, refitLastAd } from './AdMakerPanel';
 import { MockupToProposal } from './MockupToProposal';
-import { masterFor, removeMasterFor, saveMasterFromPsd, subscribeMasters } from '@/lib/mockupMaster';
+import { masterFor, openingFit, removeMasterFor, saveMasterFromPsd, subscribeMasters } from '@/lib/mockupMaster';
 
 /*
  * The mock-up studio: a brand's artwork on a screen in its real photo, in
@@ -31,14 +34,22 @@ export interface Loaded extends Artwork {
   /** Set for an AI-made ad, so it can be downloaded on its own. */
   readonly blob?: Blob;
 }
-let ARTWORK: Loaded | null = null;
+/** Per mall: an ad loaded for one mall's screens is never shown on another's. Kept for the visit only. */
+const ARTWORK = new Map<string, Loaded>();
 const listeners = new Set<() => void>();
 const subscribe = (fn: () => void) => (listeners.add(fn), () => listeners.delete(fn));
-export function setArtwork(a: Loaded | null) {
-  ARTWORK = a;
+export function setArtwork(mall: string, a: Loaded | null) {
+  if (a) ARTWORK.set(mall, a);
+  else ARTWORK.delete(mall);
   listeners.forEach((fn) => fn());
 }
-export const useArtwork = () => useSyncExternalStore(subscribe, () => ARTWORK, () => null);
+export const useArtwork = (mall: string) => useSyncExternalStore(subscribe, () => ARTWORK.get(mall) ?? null, () => null);
+
+/** Whose artwork a screen uses: its mall's, else (a screen of no mall) its own. */
+export function artworkKey(specId: string | null | undefined, src: string, catalogue: Catalogue): string {
+  const mall = specId ? getMallForSpec(specId, catalogue) : null;
+  return mall ? `mall:${mall.id}` : specId ? `spec:${specId}` : `photo:${photoId(src)}`;
+}
 
 /* ---------- Finding the screen ---------- */
 
@@ -148,7 +159,10 @@ export function MockupStudio({
   onClose: () => void;
 }) {
   const admin = useOptionalAdminSession();
-  const art = useArtwork();
+  const { catalogue } = useLiveData();
+  const artKey = artworkKey(specId, src, catalogue);
+  const mallName = specId ? getMallForSpec(specId, catalogue)?.name ?? null : null;
+  const art = useArtwork(artKey);
   const [photo, setPhoto] = useState<HTMLImageElement | null>(null);
   const [failed, setFailed] = useState(false);
   const [quad, setQuad] = useState<Quad | null>(null);
@@ -176,7 +190,8 @@ export function MockupStudio({
   const [finding, setFinding] = useState<'idle' | 'busy'>('idle');
   const [found, setFound] = useState<{ quads: Quad[]; at: number; usedAi: boolean } | null>(null);
   const [making, setMaking] = useState(false);
-  const [fit, setFit] = useState<Fit>('fill');
+  // The whole ad, never cropped, unless the visitor chooses to fill the screen.
+  const [fit, setFit] = useState<Fit>('fit');
   const [glare, setGlare] = useState(true);
   const [artError, setArtError] = useState<string | null>(null);
   const [saving, setSaving] = useState<'idle' | 'busy' | 'saved' | 'failed'>('idle');
@@ -204,8 +219,10 @@ export function MockupStudio({
           if (!live) return;
           setPhoto(img);
           setOverlay(over);
-          setQuad(master.corners);
-          setCurve(0);
+          // Where something stands in front, keep the whole ad inside the opening it leaves.
+          const opening = over && !master.panels ? openingFit(over, master.corners) : null;
+          setQuad(opening?.corners ?? master.corners);
+          setCurve(opening?.curve ?? 0);
           setPanels(master.panels && layout && master.panels.length === layout.length ? master.panels : null);
           setSel(0);
           setFrom('master');
@@ -500,7 +517,7 @@ export function MockupStudio({
     if (!file) return;
     setArtError(null);
     try {
-      setArtwork(await readArtwork(file));
+      setArtwork(artKey, await readArtwork(file));
     } catch (err) {
       setArtError(err instanceof Error && err.message.startsWith('Choose') ? err.message : 'That picture couldn’t be opened. Try a PNG or JPG.');
     }
@@ -643,8 +660,9 @@ export function MockupStudio({
     setMasterNote(null);
     setConfirmRemove(false);
     try {
-      const { summary } = await saveMasterFromPsd(specId, file, layout?.length ?? 0, (step) =>
+      const { summary } = await saveMasterFromPsd(specId, file, specLayout?.length ?? 0, (step) =>
         setMasterBusy(step === 'reading' ? 'Reading the PSD…' : 'Saving it for everyone…'),
+        specScreen,
       );
       setUseMaster(true);
       setMasterNote({ ok: true, text: `Saved for everyone: ${summary}` });
@@ -672,8 +690,8 @@ export function MockupStudio({
 
   const adSize = fitScreen ?? { width: 1920, height: 1080 };
   const refit = async () => {
-    const ad = await refitLastAd(adSize.width, adSize.height);
-    if (ad) setArtwork({ image: ad.image, width: ad.image.naturalWidth, height: ad.image.naturalHeight, name: ad.name, blob: ad.blob });
+    const ad = await refitLastAd(artKey, adSize.width, adSize.height);
+    if (ad) setArtwork(artKey, { image: ad.image, width: ad.image.naturalWidth, height: ad.image.naturalHeight, name: ad.name, blob: ad.blob });
   };
 
   const artRatio = art ? art.width / art.height : null;
@@ -771,7 +789,7 @@ export function MockupStudio({
                   <button
                     type="button"
                     onClick={() => {
-                      setArtwork(null);
+                      setArtwork(artKey, null);
                       setArtError(null);
                       setMaking(false);
                       if (fileInput.current) fileInput.current.value = '';
@@ -791,7 +809,7 @@ export function MockupStudio({
             )}
             {admin?.isSignedIn ? (
               making ? (
-                <AdMakerPanel size={adSize} onClose={() => setMaking(false)} onMade={(ad) => setArtwork({ image: ad.image, width: ad.image.naturalWidth, height: ad.image.naturalHeight, name: ad.name, blob: ad.blob })} />
+                <AdMakerPanel mall={artKey} size={adSize} onClose={() => setMaking(false)} onMade={(ad) => setArtwork(artKey, { image: ad.image, width: ad.image.naturalWidth, height: ad.image.naturalHeight, name: ad.name, blob: ad.blob })} />
               ) : (
                 <button type="button" onClick={() => setMaking(true)} className={`${btn} border border-accent text-accent hover:bg-accent hover:text-fg-on-accent`}>
                   ✦ {art?.blob ? 'Edit the AI ad' : 'Create an ad with AI'}
@@ -814,7 +832,7 @@ export function MockupStudio({
               </button>
             ) : null}
             {artError ? <p role="alert" className="text-body-sm text-danger-fg">{artError}</p> : null}
-            {mismatch && art?.blob && hasLastAd() ? (
+            {mismatch && art?.blob && hasLastAd(artKey) ? (
               <button type="button" onClick={() => void refit()} className={`${btn} border border-border-strong text-fg hover:border-fg`}>Fit the AI ad to this screen’s shape</button>
             ) : null}
             {mismatch && art && fitScreen && !art.blob ? (
@@ -822,7 +840,7 @@ export function MockupStudio({
                 Your artwork is {shape(art.width / art.height)} ({art.width} × {art.height}); this screen is {shape(fitScreen.width / fitScreen.height)} ({fitScreen.width} × {fitScreen.height}). It’s {fit === 'fill' ? 'cropped' : 'shown with black bars'} here. For the campaign, supply it at the screen’s size{templateHref ? <>: <a href={templateHref} className="font-semibold underline">get the template</a></> : ''}.
               </p>
             ) : null}
-            {art ? <p className="text-[12px] text-fg-subtle">Your artwork stays loaded: open any other screen photo and choose “Mock up your brand” to see it there. Remove it to start again.</p> : null}
+            {art ? <p className="text-[12px] text-fg-subtle">{mallName ? `Your artwork stays loaded for ${mallName}’s other screens; another mall starts with its own.` : 'Your artwork stays loaded for this screen.'} Remove it to start again.</p> : null}
           </section>
 
           <section className="flex flex-col gap-2" aria-labelledby="mk-corners">
@@ -961,7 +979,7 @@ export function MockupStudio({
           <section className="flex flex-col gap-2" aria-labelledby="mk-look">
             <h3 id="mk-look" className="text-body-sm font-semibold text-fg">3. How it sits</h3>
             <div className="flex rounded-full bg-bg-subtle p-1" role="group" aria-label="Fit">
-              {(['fill', 'fit'] as const).map((f) => (
+              {(['fit', 'fill'] as const).map((f) => (
                 <button key={f} type="button" aria-pressed={fit === f} onClick={() => setFit(f)} className={`h-8 flex-1 rounded-full text-body-sm font-semibold ${fit === f ? 'bg-bg text-fg shadow-1' : 'text-fg-muted'}`}>
                   {f === 'fill' ? 'Fill the screen' : 'Show it all'}
                 </button>

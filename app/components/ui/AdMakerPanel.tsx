@@ -27,7 +27,8 @@ interface Kept {
   readonly form: { brand: string; offer: string; details: string; style: string };
 }
 
-let LAST: Kept | null = null;
+/** The last AI ad, per mall: each mall's mock-ups use only what was made for it. */
+const LAST = new Map<string, Kept>();
 
 const STYLES = [
   ['bold', 'Bold'],
@@ -52,17 +53,19 @@ async function readLogo(file: File): Promise<HTMLImageElement> {
 }
 
 /** Refits the last AI ad to a screen of this size, without the AI. Null if there's none. */
-export async function refitLastAd(width: number, height: number): Promise<MadeAd | null> {
-  if (!LAST) return null;
-  const { image, blob } = await composeAd(LAST.picture, LAST.words, width, height, LAST.logo);
-  return { image, blob, name: `${LAST.words.brand} – AI ad.jpg` };
+export async function refitLastAd(mall: string, width: number, height: number): Promise<MadeAd | null> {
+  const last = LAST.get(mall);
+  if (!last) return null;
+  const { image, blob } = await composeAd(last.picture, last.words, width, height, last.logo);
+  return { image, blob, name: `${last.words.brand} – AI ad.jpg` };
 }
-export const hasLastAd = () => Boolean(LAST);
+export const hasLastAd = (mall: string) => LAST.has(mall);
 
-export function AdMakerPanel({ size, onMade, onClose }: { size: { width: number; height: number }; onMade: (ad: MadeAd) => void; onClose: () => void }) {
-  const [form, setForm] = useState(LAST?.form ?? { brand: '', offer: '', details: '', style: 'bold' });
-  const [logo, setLogo] = useState<HTMLImageElement | null>(LAST?.logo ?? null);
-  const [words, setWords] = useState<AdWords | null>(LAST?.words ?? null);
+export function AdMakerPanel({ mall, size, onMade, onClose }: { mall: string; size: { width: number; height: number }; onMade: (ad: MadeAd) => void; onClose: () => void }) {
+  const last = LAST.get(mall);
+  const [form, setForm] = useState(last?.form ?? { brand: '', offer: '', details: '', style: 'bold' });
+  const [logo, setLogo] = useState<HTMLImageElement | null>(last?.logo ?? null);
+  const [words, setWords] = useState<AdWords | null>(last?.words ?? null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -70,7 +73,7 @@ export function AdMakerPanel({ size, onMade, onClose }: { size: { width: number;
   const btn = 'inline-flex h-10 items-center justify-center rounded-full px-4 text-body-sm font-semibold disabled:opacity-50';
 
   const show = async (picture: HTMLImageElement, w: AdWords, l: HTMLImageElement | null) => {
-    LAST = { picture, words: w, logo: l, form };
+    LAST.set(mall, { picture, words: w, logo: l, form });
     const { image, blob } = await composeAd(picture, w, size.width, size.height, l);
     onMade({ image, blob, name: `${w.brand} – AI ad.jpg` });
   };
@@ -96,9 +99,10 @@ export function AdMakerPanel({ size, onMade, onClose }: { size: { width: number;
 
   /** New words or logo: set again over the same picture. */
   const redo = async (w: AdWords, l: HTMLImageElement | null) => {
-    if (!LAST) return;
+    const kept = LAST.get(mall);
+    if (!kept) return;
     setWords(w);
-    await show(LAST.picture, w, l);
+    await show(kept.picture, w, l);
   };
 
   return (

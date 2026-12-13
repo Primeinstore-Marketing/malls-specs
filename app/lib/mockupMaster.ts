@@ -248,7 +248,7 @@ function isWarped(w: import('ag-psd').Warp | undefined): boolean {
  * Reads a PSD master. `panelCount` is how many panels the screen's spec has
  * (0 for one screen), so a PSD made for another screen is caught.
  */
-export async function readPsdMaster(file: File, panelCount: number): Promise<ReadMaster> {
+export async function readPsdMaster(file: File, panelCount: number, spec: { width: number; height: number } | null = null): Promise<ReadMaster> {
   const { readPsd } = await import('ag-psd');
   let psd: import('ag-psd').Psd;
   try {
@@ -289,18 +289,28 @@ export async function readPsdMaster(file: File, panelCount: number): Promise<Rea
   let layout: PanelRect[] | undefined;
   let size: { width: number; height: number } | undefined;
   if (panelLayers.length > 1 && panelCount <= 1) {
-    // A one-screen spec in segments (a band round a corner): the ad runs across
-    // them, each taking a share as wide as its smart object.
-    let x = 0;
-    const h = Math.max(...panelLayers.map((s) => s.leaf.layer.placedLayer?.height ?? 0)) || 1;
-    layout = panelLayers.map((s, i) => {
+    // A one-screen spec in segments (a band round a corner, strips round a
+    // drum): the ad runs across them, each taking a share as wide as its
+    // smart object.
+    const h = spec?.height ?? (Math.max(...panelLayers.map((s) => s.leaf.layer.placedLayer?.height ?? 0)) || 1);
+    const widths = panelLayers.map((s) => {
       const pl = s.leaf.layer.placedLayer!;
-      const w = Math.max(1, Math.round(((pl.width ?? 1) * h) / (pl.height || h)));
-      const r = { label: `S${i + 1}`, x, y: 0, width: w, height: h };
-      x += w;
-      return r;
+      return Math.max(1, Math.round(((pl.width ?? 1) * h) / (pl.height || h)));
     });
-    size = { width: x, height: h };
+    const total = widths.reduce((a, b) => a + b, 0);
+    // Wider than the ad (a drum seen half way round): the ad sits in the
+    // middle and carries on round both sides, as it loops on the screen.
+    const adW = spec && total > spec.width * 1.02 ? spec.width : total;
+    let x = adW < total ? -(total - adW) / 2 : 0;
+    let crossed = false;
+    layout = widths.map((w, i) => {
+      const at = ((Math.round(x) % adW) + adW) % adW;
+      if (at + w > adW + 1) crossed = true;
+      x += w;
+      return { label: `S${i + 1}`, x: Math.min(at, adW - w), y: 0, width: w, height: h };
+    });
+    size = { width: adW, height: h };
+    if (crossed) notes.push('A segment crosses the edge of the ad, so it shows the ad’s end squeezed. Make the segments meet at the ad’s edges.');
   }
   if (panelLayers.length) {
     if (!layout && panelLayers.length !== panelCount) {
@@ -361,9 +371,11 @@ export async function saveMasterFromPsd(
   file: File,
   panelCount: number,
   onStep?: (step: 'reading' | 'saving') => void,
+  /** The spec's size, for a master in segments that wrap round a drum. */
+  spec: { width: number; height: number } | null = null,
 ): Promise<{ master: MockupMaster; summary: string }> {
   onStep?.('reading');
-  const r = await readPsdMaster(file, panelCount > 1 ? panelCount : 0);
+  const r = await readPsdMaster(file, panelCount > 1 ? panelCount : 0, spec);
   onStep?.('saving');
   const sent: { photo: string; overlay: string | null } = { photo: '', overlay: null };
   try {
@@ -398,4 +410,104 @@ export async function removeMasterFor(specId: string) {
   await api.deleteContent(`master:${specId}`);
   setMaster(specId, null);
   if (old) void dropFiles(old);
+}
+
+/* ---------- Fitting the ad to the opening ---------- */
+
+const OPENINGS = new WeakMap<object, { corners: Quad; curve: number } | null>();
+
+/**
+ * When what stands in front of the screen (the overlay) leaves an opening
+ * smaller than the screen's corners, the ad's edges would be hidden behind
+ * it. This finds the opening (clear pixels round the screen's middle) and
+ * returns corners, and a curve, that fit the ad inside it, so none of it is
+ * cut off. Null when the overlay leaves the whole screen clear.
+ */
+export function openingFit(overlay: HTMLImageElement, corners: Quad): { corners: Quad; curve: number } | null {
+  if (OPENINGS.has(overlay)) return OPENINGS.get(overlay)!;
+  let out: { corners: Quad; curve: number } | null = null;
+  try {
+    out = findOpening(overlay, corners);
+  } catch {
+    out = null;
+  }
+  OPENINGS.set(overlay, out);
+  return out;
+}
+
+function findOpening(overlay: HTMLImageElement, corners: Quad): { corners: Quad; curve: number } | null {
+  const k = Math.min(1, 700 / Math.max(overlay.naturalWidth, overlay.naturalHeight));
+  const w = Math.max(1, Math.round(overlay.naturalWidth * k)), h = Math.max(1, Math.round(overlay.naturalHeight * k));
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  ctx.drawImage(overlay, 0, 0, w, h);
+  const a = ctx.getImageData(0, 0, w, h).data;
+  const clear = (x: number, y: number) => a[(y * w + x) * 4 + 3] < 128;
+
+  const q = corners.map(([x, y]) => [x * w, y * h]);
+  const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
+  const qw = Math.max(...xs) - Math.min(...xs), qh = Math.max(...ys) - Math.min(...ys);
+  // Look a little beyond the corners; an opening that runs off that box isn't a cut-out.
+  const L = Math.max(0, Math.floor(Math.min(...xs) - qw * 0.15)), R = Math.min(w - 1, Math.ceil(Math.max(...xs) + qw * 0.15));
+  const T = Math.max(0, Math.floor(Math.min(...ys) - qh * 0.15)), B = Math.min(h - 1, Math.ceil(Math.max(...ys) + qh * 0.15));
+  const cx = Math.round(xs.reduce((s, v) => s + v, 0) / 4), cy = Math.round(ys.reduce((s, v) => s + v, 0) / 4);
+  if (cx < L || cx > R || cy < T || cy > B || !clear(cx, cy)) return null;
+
+  // The clear area round the middle.
+  const seen = new Uint8Array(w * h);
+  const stack = [cy * w + cx];
+  seen[cy * w + cx] = 1;
+  const px: number[] = [];
+  while (stack.length) {
+    const i = stack.pop()!;
+    const x = i % w, y = (i - x) / w;
+    if (x <= L || x >= R || y <= T || y >= B) return null; // runs off: no cut-out here
+    px.push(i);
+    for (const j of [i - 1, i + 1, i - w, i + w]) {
+      if (!seen[j]) {
+        seen[j] = 1;
+        const jx = j % w, jy = (j - jx) / w;
+        if (clear(jx, jy)) stack.push(j);
+      }
+    }
+  }
+  if (px.length < qw * qh * 0.4) return null;
+
+  // Its corners: the furthest points each way.
+  let tl = px[0], tr = px[0], br = px[0], bl = px[0];
+  const X = (i: number) => i % w, Y = (i: number) => (i - (i % w)) / w;
+  for (const i of px) {
+    const x = X(i), y = Y(i);
+    if (x + y < X(tl) + Y(tl)) tl = i;
+    if (x - y > X(tr) - Y(tr)) tr = i;
+    if (x + y > X(br) + Y(br)) br = i;
+    if (x - y < X(bl) - Y(bl)) bl = i;
+  }
+  const pts = [tl, tr, br, bl].map((i) => [X(i) + 0.5, Y(i) + 0.5]);
+
+  // Only worth it when the opening is clearly inside the corners.
+  const moved = pts.some((p, n) => Math.hypot(p[0] - q[n][0], p[1] - q[n][1]) > Math.max(qw, qh) * 0.015);
+  if (!moved) return null;
+
+  // A curved screen: how far the top and bottom edges dip (or rise) in the middle.
+  const midX = Math.round((pts[0][0] + pts[1][0] + pts[2][0] + pts[3][0]) / 4);
+  let top = Infinity, bottom = -Infinity;
+  for (const i of px) {
+    if (X(i) !== midX) continue;
+    top = Math.min(top, Y(i));
+    bottom = Math.max(bottom, Y(i));
+  }
+  const lineAt = (p0: number[], p1: number[]) => p0[1] + ((midX - p0[0]) / (p1[0] - p0[0] || 1)) * (p1[1] - p0[1]);
+  const bowTop = top - lineAt(pts[0], pts[1]);
+  const bowBottom = bottom + 1 - lineAt(pts[3], pts[2]);
+  const height = (Math.hypot(pts[3][0] - pts[0][0], pts[3][1] - pts[0][1]) + Math.hypot(pts[2][0] - pts[1][0], pts[2][1] - pts[1][1])) / 2;
+  // Both edges bow the same way on a curved screen; take the smaller, so the ad stays inside.
+  const bow = Math.sign(bowTop) === Math.sign(bowBottom) ? Math.sign(bowTop) * Math.min(Math.abs(bowTop), Math.abs(bowBottom)) : 0;
+  let curve = height > 0 ? bow / (height * 0.12) : 0;
+  curve = Math.abs(curve) < 0.08 ? 0 : Math.max(-1, Math.min(1, curve));
+
+  return { corners: pts.map(([x, y]) => [x / w, y / h]) as unknown as Quad, curve };
 }
