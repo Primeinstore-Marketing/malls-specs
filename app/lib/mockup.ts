@@ -183,39 +183,17 @@ export function screenOutline(quad: readonly [XY, XY, XY, XY], curve = 0, steps 
   return out;
 }
 
-const AVERAGES = new WeakMap<object, string>();
-/** The artwork's average colour (as a CSS colour), worked out once per image. */
-function averageColour(art: Artwork): string {
-  const key = art.image as object;
-  const known = AVERAGES.get(key);
-  if (known) return known;
-  let colour = '#000';
-  try {
-    const c = document.createElement('canvas');
-    c.width = c.height = 1;
-    const x = c.getContext('2d');
-    if (x) {
-      x.drawImage(art.image, 0, 0, 1, 1);
-      const [r, g, b] = x.getImageData(0, 0, 1, 1).data;
-      colour = `rgb(${r},${g},${b})`;
-    }
-  } catch {
-    /* A tainted image can't be read: black. */
-  }
-  AVERAGES.set(key, colour);
-  return colour;
-}
-
 /** Draws one triangle of the image (s0–s2, image pixels) onto d0–d2, clipped, a hair larger so neighbours meet without seams. */
 function triangle(ctx: CanvasRenderingContext2D, img: CanvasImageSource, s: readonly [XY, XY, XY], d: readonly [XY, XY, XY]) {
+  // Grown about its middle so every edge, even of a long thin triangle, moves
+  // out about 0.7 px: neighbours overlap and no seam shows between them.
   const cx = (d[0].x + d[1].x + d[2].x) / 3;
   const cy = (d[0].y + d[1].y + d[2].y) / 3;
-  const grow = (p: XY) => {
-    const vx = p.x - cx, vy = p.y - cy;
-    const len = Math.hypot(vx, vy) || 1;
-    return { x: p.x + (vx / len) * 0.6, y: p.y + (vy / len) * 0.6 };
-  };
-  const g = d.map(grow);
+  const len = (a: XY, b: XY) => Math.hypot(a.x - b.x, a.y - b.y);
+  const area = Math.abs((d[1].x - d[0].x) * (d[2].y - d[0].y) - (d[2].x - d[0].x) * (d[1].y - d[0].y)) / 2;
+  const inradius = (2 * area) / (len(d[0], d[1]) + len(d[1], d[2]) + len(d[2], d[0]) || 1);
+  const k = inradius > 1e-6 ? Math.min(3, 1 + 0.7 / inradius) : 1;
+  const g = d.map((p) => ({ x: cx + (p.x - cx) * k, y: cy + (p.y - cy) * k }));
   ctx.save();
   ctx.beginPath();
   ctx.moveTo(g[0].x, g[0].y);
@@ -246,6 +224,8 @@ export interface Artwork {
   readonly image: CanvasImageSource;
   readonly width: number;
   readonly height: number;
+  /** Pixels of the neighbouring artwork round the image (a panel's piece): drawn past the edges so panels meet without a seam. */
+  readonly pad?: number;
 }
 
 /**
@@ -256,6 +236,7 @@ export interface Artwork {
  */
 export function drawArtwork(ctx: CanvasRenderingContext2D, art: Artwork, quad: readonly [XY, XY, XY, XY], screenRatio: number, fit: Fit, steps = 16, curve = 0) {
   const map = screenMap(quad, curve);
+  const pad = art.pad ?? 0;
   const artRatio = art.width / art.height;
   // Source crop (image pixels) and where in the screen (0–1) it goes.
   let sx = 0, sy = 0, sw = art.width, sh = art.height;
@@ -287,26 +268,11 @@ export function drawArtwork(ctx: CanvasRenderingContext2D, art: Artwork, quad: r
     ctx.fill();
     ctx.restore();
   }
-  if (fit === 'fill') {
-    // Under the artwork, its average colour: where the triangles meet, that shows
-    // through instead of the photo's old ad.
-    ctx.save();
-    ctx.beginPath();
-    screenOutline(quad, curve).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
-    ctx.closePath();
-    ctx.fillStyle = averageColour(art);
-    ctx.fill();
-    // A hair beyond the edge too, so strips of a curved screen meet without a line.
-    ctx.strokeStyle = ctx.fillStyle;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-    ctx.restore();
-  }
   for (let i = 0; i < steps; i++) {
     for (let j = 0; j < steps; j++) {
       const ua = u0 + ((u1 - u0) * i) / steps, ub = u0 + ((u1 - u0) * (i + 1)) / steps;
       const va = v0 + ((v1 - v0) * j) / steps, vb = v0 + ((v1 - v0) * (j + 1)) / steps;
-      const src = (u: number, v: number) => ({ x: sx + ((u - u0) / (u1 - u0)) * sw, y: sy + ((v - v0) / (v1 - v0)) * sh });
+      const src = (u: number, v: number) => ({ x: pad + sx + ((u - u0) / (u1 - u0)) * sw, y: pad + sy + ((v - v0) / (v1 - v0)) * sh });
       const s00 = src(ua, va), s10 = src(ub, va), s11 = src(ub, vb), s01 = src(ua, vb);
       const d00 = map(ua, va), d10 = map(ub, va), d11 = map(ub, vb), d01 = map(ua, vb);
       triangle(ctx, art.image, [s00, s10, s11], [d00, d10, d11]);
@@ -388,11 +354,14 @@ export function panelArtworks(art: Artwork, fit: Fit, panels: readonly PanelRect
   const s = fit === 'fill' ? Math.max(W / art.width, H / art.height) : Math.min(W / art.width, H / art.height);
   const dw = art.width * s, dh = art.height * s;
   ctx.drawImage(art.image, (W - dw) / 2, (H - dh) / 2, dw, dh);
+  // Each piece with a margin of what's next to it, so neighbouring panels meet without a seam.
+  const P = 2;
   return panels.map((p) => {
     const c = document.createElement('canvas');
-    c.width = Math.max(1, Math.round(p.width * k));
-    c.height = Math.max(1, Math.round(p.height * k));
-    c.getContext('2d')?.drawImage(whole, p.x * k, p.y * k, p.width * k, p.height * k, 0, 0, c.width, c.height);
-    return { image: c, width: c.width, height: c.height };
+    const w = Math.max(1, Math.round(p.width * k)), h = Math.max(1, Math.round(p.height * k));
+    c.width = w + 2 * P;
+    c.height = h + 2 * P;
+    c.getContext('2d')?.drawImage(whole, p.x * k - P, p.y * k - P, w + 2 * P, h + 2 * P, 0, 0, c.width, c.height);
+    return { image: c, width: w, height: h, pad: P };
   });
 }

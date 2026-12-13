@@ -147,7 +147,8 @@ const BLEND: Record<string, GlobalCompositeOperation> = {
   'linear dodge': 'lighter',
 };
 
-const SCREEN_NAME = /^screen(?:\s+(p)?\s*(\d+))?$/i;
+/** "Screen", "Screen 2" (another screen, same ad), "Screen P3" (panel or segment 3), "Screen 2 P3" (segment 3 of screen 2). */
+const SCREEN_NAME = /^screen(?:\s+(\d+))?(?:\s+p\s*(\d+))?$/i;
 
 /** The visible layers with pixels or a smart object, bottom to top. */
 function leaves(layers: readonly PsdLayer[] | undefined, opacity = 1, out: Leaf[] = []): Leaf[] {
@@ -280,9 +281,11 @@ export async function readPsdMaster(file: File, panelCount: number, spec: { widt
     if (isWarped(s.leaf.layer.placedLayer?.warp)) notes.push(`“${s.leaf.layer.name}” is warped in Photoshop. The studio places the ad flat on its four corners; use the curve slider for a round screen.`);
   }
 
-  const main = smart.find((s) => !s.m![2]);
-  const panelLayers = smart.filter((s) => s.m![1]).sort((a, b) => Number(a.m![2]) - Number(b.m![2]));
-  const copyLayers = smart.filter((s) => !s.m![1] && s.m![2]).sort((a, b) => Number(a.m![2]) - Number(b.m![2]));
+  const groupOf = (s: { m: RegExpExecArray | null }) => Number(s.m![1] ?? 1);
+  const main = smart.find((s) => !s.m![1] && !s.m![2]);
+  // Panels or segments, by screen then number: segments of several screens (three drums) each wrap the ad.
+  const panelLayers = smart.filter((s) => s.m![2]).sort((a, b) => groupOf(a) - groupOf(b) || Number(a.m![2]) - Number(b.m![2]));
+  const copyLayers = smart.filter((s) => s.m![1] && !s.m![2]).sort((a, b) => groupOf(a) - groupOf(b));
 
   let corners: Quad;
   let panels: Quad[] | undefined;
@@ -297,18 +300,26 @@ export async function readPsdMaster(file: File, panelCount: number, spec: { widt
       const pl = s.leaf.layer.placedLayer!;
       return Math.max(1, Math.round(((pl.width ?? 1) * h) / (pl.height || h)));
     });
-    const total = widths.reduce((a, b) => a + b, 0);
+    // Each screen's segments, in order.
+    const groups = new Map<number, number[]>();
+    panelLayers.forEach((s, i) => groups.set(groupOf(s), [...(groups.get(groupOf(s)) ?? []), i]));
+    const totals = [...groups.values()].map((g) => g.reduce((a, i) => a + widths[i], 0));
     // Wider than the ad (a drum seen half way round): the ad sits in the
     // middle and carries on round both sides, as it loops on the screen.
-    const adW = spec && total > spec.width * 1.02 ? spec.width : total;
-    let x = adW < total ? -(total - adW) / 2 : 0;
+    const adW = spec && Math.max(...totals) > spec.width * 1.02 ? spec.width : Math.max(...totals);
     let crossed = false;
-    layout = widths.map((w, i) => {
-      const at = ((Math.round(x) % adW) + adW) % adW;
-      if (at + w > adW + 1) crossed = true;
-      x += w;
-      return { label: `S${i + 1}`, x: Math.min(at, adW - w), y: 0, width: w, height: h };
-    });
+    layout = new Array<PanelRect>(widths.length);
+    for (const [g, idx] of groups) {
+      const total = idx.reduce((a, i) => a + widths[i], 0);
+      let x = adW < total ? -(total - adW) / 2 : 0;
+      for (const i of idx) {
+        const w = widths[i];
+        const at = ((Math.round(x) % adW) + adW) % adW;
+        if (at + w > adW + 1) crossed = true;
+        x += w;
+        layout[i] = { label: groups.size > 1 ? `${g}·S${i + 1}` : `S${i + 1}`, x: Math.min(at, adW - w), y: 0, width: w, height: h };
+      }
+    }
     size = { width: adW, height: h };
     if (crossed) notes.push('A segment crosses the edge of the ad, so it shows the ad’s end squeezed. Make the segments meet at the ad’s edges.');
   }
