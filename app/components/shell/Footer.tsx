@@ -32,6 +32,7 @@ export function Footer() {
             { label: 'New proposal', href: '/portal/new' },
             { label: 'New one-pager', href: '/insights/one-pager' },
             { label: 'New site list', href: '/portal/new?kind=sitelist' },
+            { label: 'New mock-up', href: '/portal/mockup' },
             { label: 'Client contacts', href: '/portal/clients' },
             { label: 'Media Explorer', href: '/explorer' },
             { label: 'Insights', href: '/insights' },

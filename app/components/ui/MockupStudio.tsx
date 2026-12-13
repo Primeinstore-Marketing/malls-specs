@@ -26,7 +26,7 @@ import { masterFor, removeMasterFor, saveMasterFromPsd, subscribeMasters } from 
 
 /* ---------- The artwork, kept while the visitor goes from screen to screen ---------- */
 
-interface Loaded extends Artwork {
+export interface Loaded extends Artwork {
   readonly name: string;
   /** Set for an AI-made ad, so it can be downloaded on its own. */
   readonly blob?: Blob;
@@ -34,11 +34,11 @@ interface Loaded extends Artwork {
 let ARTWORK: Loaded | null = null;
 const listeners = new Set<() => void>();
 const subscribe = (fn: () => void) => (listeners.add(fn), () => listeners.delete(fn));
-function setArtwork(a: Loaded | null) {
+export function setArtwork(a: Loaded | null) {
   ARTWORK = a;
   listeners.forEach((fn) => fn());
 }
-const useArtwork = () => useSyncExternalStore(subscribe, () => ARTWORK, () => null);
+export const useArtwork = () => useSyncExternalStore(subscribe, () => ARTWORK, () => null);
 
 /* ---------- Finding the screen ---------- */
 
@@ -99,7 +99,7 @@ async function findScreens(img: HTMLImageElement, ratio: number | null, ai: bool
   return { quads, usedAi, sure: (found[0]?.score ?? 0) >= 0.3 };
 }
 
-async function readArtwork(file: File): Promise<Loaded> {
+export async function readArtwork(file: File): Promise<Loaded> {
   if (!file.type.startsWith('image/')) throw new Error('Choose a picture: PNG, JPG or WebP. For a video, use a still from it.');
   const img = new Image();
   img.src = URL.createObjectURL(file);

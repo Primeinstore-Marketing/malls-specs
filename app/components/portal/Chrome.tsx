@@ -276,6 +276,7 @@ export function PortalAccount() {
     ['/portal/new', 'New proposal'],
     ['/insights/one-pager', 'New one-pager'],
     ['/portal/new?kind=sitelist', 'New site list'],
+    ['/portal/mockup', 'New mock-up'],
     ['/portal/clients', 'Client contacts'],
     ['/insights', 'Audience insights'],
     ['/portal/photos', 'Photo rights'],
@@ -348,6 +349,7 @@ const NAV_ICONS: Record<string, React.ReactNode> = {
   screen: <><rect x="3" y="4" width="18" height="12" rx="1.5" /><path d="M8 20h8M12 16v4" /></>,
   chart: <><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></>,
   map: <><path d="m3 6 6-2 6 2 6-2v14l-6 2-6-2-6 2Z" /><path d="M9 4v14M15 6v14" /></>,
+  mockup: <><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M7 7h10v7H7Z" /><path d="M10 17h4" /></>,
   photo: <><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="8.5" cy="10" r="1.5" /><path d="m21 16-5-5-8 8" /></>,
   gear: <><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" /></>,
   person: <><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></>,
@@ -364,7 +366,7 @@ export function PortalDrawer() {
   const sales = user?.role === 'sales';
   const groups: [string, [string, string, string][]][] = user
     ? [
-        ...(sales ? ([['Create', [['/portal/new', 'New proposal', 'plus'], ['/insights/one-pager', 'New one-pager', 'page'], ['/portal/new?kind=sitelist', 'New site list', 'list']]]] as [string, [string, string, string][]][]) : []),
+        ...(sales ? ([['Create', [['/portal/new', 'New proposal', 'plus'], ['/insights/one-pager', 'New one-pager', 'page'], ['/portal/new?kind=sitelist', 'New site list', 'list'], ['/portal/mockup', 'New mock-up', 'mockup']]]] as [string, [string, string, string][]][]) : []),
         ['Work', [['/portal', sales ? 'Workspace' : 'My campaigns', 'home'], ...(sales ? ([['/portal/clients', 'Client contacts', 'users']] as [string, string, string][]) : [])]],
         ['Explore', [['/explorer', 'Media Explorer', 'screen'], ['/insights', 'Insights', 'chart'], ['/', 'Screen specs and map', 'map']]],
         ['Manage', [...(canEditMallData ? ([['/insights/data', 'Mall data', 'chart']] as [string, string, string][]) : []), ['/portal/photos', 'Photo rights', 'photo'], ...(isAdmin ? ([['/admin/malls', 'Site admin', 'gear']] as [string, string, string][]) : []), ['/account', 'Your account', 'person']]],

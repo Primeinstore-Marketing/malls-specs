@@ -130,11 +130,12 @@ function SalesHome({ user, campaigns }: { user: PortalUser; campaigns: readonly 
       </header>
 
       {/* The jobs, as big starting points. A rate card is an option on a proposal, not a job of its own. */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {([
           ['/portal/new', 'New proposal', 'Suggest malls and screens for a client, or drop their brief and let the AI draft it.', true],
           ['/insights/one-pager', 'New one-pager', 'A fact sheet for one mall: its shoppers, screens and what clients ask, as a PDF or PowerPoint.', false],
           ['/portal/new?kind=sitelist', 'New site list', 'A booked campaign: drop the site list export, check the sites and send it for approval.', false],
+          ['/portal/mockup', 'New mock-up', 'Drop the client’s ad and see it on every screen at once, ready to download or add to a proposal.', false],
         ] as const).map(([href, title, note, lead]) => (
           <Link
             key={href}
