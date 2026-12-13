@@ -129,9 +129,9 @@ function inside(q: [XY, XY, XY, XY], p: XY): boolean {
 export function MockupStudio({
   src,
   title,
-  screen,
+  screen: specScreen,
   specId = null,
-  layout = null,
+  layout: specLayout = null,
   templateHref,
   onClose,
 }: {
@@ -157,13 +157,17 @@ export function MockupStudio({
   const [panels, setPanels] = useState<readonly Quad[] | null>(null);
   const [sel, setSel] = useState(0);
   const [snapNote, setSnapNote] = useState<string | null>(null);
-  const multi = Boolean(layout && layout.length > 1 && screen);
   const [from, setFrom] = useState<'mine' | 'shared' | 'guess' | 'found' | 'master' | null>(null);
   /** The screen's Photoshop master, if an admin uploaded one; on by default. */
   const master = useSyncExternalStore(subscribeMasters, () => masterFor(specId), () => null);
   const [useMaster, setUseMaster] = useState(true);
   const onMaster = Boolean(master && useMaster);
   const photoSrc = onMaster && master ? fileUrl(master.photo) : src;
+  // A master can split the screen into segments of its own (a band round a corner): then they, and its size, rule.
+  const segmented = onMaster && master?.layout && master.size ? master : null;
+  const layout = segmented ? segmented.layout! : specLayout;
+  const screen = segmented ? segmented.size! : specScreen;
+  const multi = Boolean(layout && layout.length > 1 && screen);
   const [overlay, setOverlay] = useState<HTMLImageElement | null>(null);
   const [masterBusy, setMasterBusy] = useState<string | null>(null);
   const [masterNote, setMasterNote] = useState<{ ok: boolean; text: string } | null>(null);

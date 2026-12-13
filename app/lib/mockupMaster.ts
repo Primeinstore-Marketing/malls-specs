@@ -15,7 +15,7 @@
  */
 import { api } from './api';
 import type { LiveContentRecord } from './api';
-import type { Quad } from './mockup';
+import type { PanelRect, Quad } from './mockup';
 
 export interface MockupMaster {
   /** File-store keys. */
@@ -26,6 +26,13 @@ export interface MockupMaster {
   readonly corners: Quad;
   readonly panels?: readonly Quad[];
   readonly copies?: readonly Quad[];
+  /**
+   * Segments of a screen whose spec is one screen (a band round a corner): each
+   * panel's share of the ad, from its smart object's size. With `size`, the
+   * whole ad's size. The panels' corners are in `panels`.
+   */
+  readonly layout?: readonly PanelRect[];
+  readonly size?: { readonly width: number; readonly height: number };
   /** The PSD's file name, to show where it came from. */
   readonly file: string;
 }
@@ -39,6 +46,17 @@ const isPt = (p: unknown) => Array.isArray(p) && p.length === 2 && p.every((n) =
 const isQuad = (q: unknown): q is Quad => Array.isArray(q) && q.length === 4 && q.every(isPt);
 const quads = (v: unknown) => (Array.isArray(v) && v.length && v.length <= 40 && v.every(isQuad) ? (v as Quad[]) : undefined);
 
+const isRect = (r: unknown): r is PanelRect => {
+  const o = r as Partial<PanelRect> | null;
+  return Boolean(o) && typeof o!.label === 'string' && [o!.x, o!.y, o!.width, o!.height].every((n) => typeof n === 'number' && Number.isFinite(n));
+};
+function segmentsOf(m: Partial<MockupMaster>): Pick<MockupMaster, 'layout' | 'size'> {
+  const l = m.layout, z = m.size;
+  const ok = Array.isArray(l) && l.length > 1 && l.length <= 40 && l.every(isRect) && Array.isArray(m.panels) && m.panels.length === l.length
+    && z && typeof z.width === 'number' && typeof z.height === 'number' && z.width > 0 && z.height > 0;
+  return ok ? { layout: l, size: { width: z.width, height: z.height } } : {};
+}
+
 function valid(d: unknown): MockupMaster | null {
   const m = d as Partial<MockupMaster> | null;
   if (!m || typeof m.photo !== 'string' || !isQuad(m.corners) || typeof m.width !== 'number' || typeof m.height !== 'number') return null;
@@ -50,6 +68,7 @@ function valid(d: unknown): MockupMaster | null {
     corners: m.corners,
     panels: quads(m.panels),
     copies: quads(m.copies),
+    ...segmentsOf(m),
     file: typeof m.file === 'string' ? m.file : 'master.psd',
   };
 }
@@ -93,6 +112,8 @@ export interface ReadMaster {
   readonly corners: Quad;
   readonly panels?: Quad[];
   readonly copies?: Quad[];
+  readonly layout?: PanelRect[];
+  readonly size?: { width: number; height: number };
   /** Things the admin should know: a warp that isn't followed, layers skipped. */
   readonly notes: string[];
 }
@@ -265,8 +286,24 @@ export async function readPsdMaster(file: File, panelCount: number): Promise<Rea
 
   let corners: Quad;
   let panels: Quad[] | undefined;
+  let layout: PanelRect[] | undefined;
+  let size: { width: number; height: number } | undefined;
+  if (panelLayers.length > 1 && panelCount <= 1) {
+    // A one-screen spec in segments (a band round a corner): the ad runs across
+    // them, each taking a share as wide as its smart object.
+    let x = 0;
+    const h = Math.max(...panelLayers.map((s) => s.leaf.layer.placedLayer?.height ?? 0)) || 1;
+    layout = panelLayers.map((s, i) => {
+      const pl = s.leaf.layer.placedLayer!;
+      const w = Math.max(1, Math.round(((pl.width ?? 1) * h) / (pl.height || h)));
+      const r = { label: `S${i + 1}`, x, y: 0, width: w, height: h };
+      x += w;
+      return r;
+    });
+    size = { width: x, height: h };
+  }
   if (panelLayers.length) {
-    if (panelLayers.length !== panelCount) {
+    if (!layout && panelLayers.length !== panelCount) {
       throw new Error(
         panelCount
           ? `This screen has ${panelCount} panels, but the PSD has ${panelLayers.length} (“Screen P…” layers). Check it’s the right screen’s master.`
@@ -304,6 +341,7 @@ export async function readPsdMaster(file: File, panelCount: number): Promise<Rea
     corners,
     ...(panels ? { panels } : {}),
     ...(copies.length ? { copies } : {}),
+    ...(layout && size ? { layout, size } : {}),
     notes,
   };
 }
@@ -339,13 +377,14 @@ export async function saveMasterFromPsd(
       corners: r.corners,
       ...(r.panels ? { panels: r.panels } : {}),
       ...(r.copies ? { copies: r.copies } : {}),
+      ...(r.layout && r.size ? { layout: r.layout, size: r.size } : {}),
       file: file.name,
     };
     await api.putContent(`master:${specId}`, m);
     const old = masterFor(specId);
     setMaster(specId, m);
     if (old) void dropFiles(old);
-    const what = r.panels ? `${r.panels.length} panels` : r.copies ? `${r.copies.length + 1} screens` : 'the screen';
+    const what = r.layout ? `${r.layout.length} segments` : r.panels ? `${r.panels.length} panels` : r.copies ? `${r.copies.length + 1} screens` : 'the screen';
     return { master: m, summary: `${what}${r.overlay ? ', with what stands in front of it' : ''}.${r.notes.length ? ` ${r.notes.join(' ')}` : ''}` };
   } catch (err) {
     if (sent.photo) void dropFiles(sent);

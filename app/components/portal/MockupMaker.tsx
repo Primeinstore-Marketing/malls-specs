@@ -55,7 +55,7 @@ async function sceneFor(item: Item): Promise<Scene | null> {
   const m = masterFor(item.id);
   if (m) {
     const [photo, overlay] = await Promise.all([image(fileUrl(m.photo)), m.overlay ? image(fileUrl(m.overlay)) : Promise.resolve(null)]);
-    return { photo, overlay, corners: m.corners, curve: 0, panels: m.panels ?? null, copies: m.copies ?? [], layout: item.layout, screen: item.screen };
+    return { photo, overlay, corners: m.corners, curve: 0, panels: m.panels ?? null, copies: m.copies ?? [], layout: m.layout ?? item.layout, screen: m.size ?? item.screen };
   }
   const p = cornersFor(item.src).placement;
   if (!p) return null;
