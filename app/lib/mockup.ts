@@ -50,7 +50,7 @@ export interface Placement {
   readonly panels?: readonly Quad[] | null;
 }
 
-const panelsOf = (v: unknown): readonly Quad[] | null => (Array.isArray(v) && v.length > 1 && v.length <= 40 && v.every(isQuad) ? (v as Quad[]) : null);
+const panelsOf = (v: unknown): readonly Quad[] | null => (Array.isArray(v) && v.length > 1 && v.length <= 120 && v.every(isQuad) ? (v as Quad[]) : null);
 
 let SHARED = new Map<string, SavedCorners>();
 

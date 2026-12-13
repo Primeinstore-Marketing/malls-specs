@@ -42,9 +42,11 @@ export interface MockupMaster {
 let MASTERS = new Map<string, MockupMaster>();
 const listeners = new Set<() => void>();
 
+/** The most panels, segments or copies a master may have (Cresta's three drums are 42 strips). */
+const MAX_PIECES = 120;
 const isPt = (p: unknown) => Array.isArray(p) && p.length === 2 && p.every((n) => typeof n === 'number' && Number.isFinite(n));
 const isQuad = (q: unknown): q is Quad => Array.isArray(q) && q.length === 4 && q.every(isPt);
-const quads = (v: unknown) => (Array.isArray(v) && v.length && v.length <= 40 && v.every(isQuad) ? (v as Quad[]) : undefined);
+const quads = (v: unknown) => (Array.isArray(v) && v.length && v.length <= MAX_PIECES && v.every(isQuad) ? (v as Quad[]) : undefined);
 
 const isRect = (r: unknown): r is PanelRect => {
   const o = r as Partial<PanelRect> | null;
@@ -52,7 +54,7 @@ const isRect = (r: unknown): r is PanelRect => {
 };
 function segmentsOf(m: Partial<MockupMaster>): Pick<MockupMaster, 'layout' | 'size'> {
   const l = m.layout, z = m.size;
-  const ok = Array.isArray(l) && l.length > 1 && l.length <= 40 && l.every(isRect) && Array.isArray(m.panels) && m.panels.length === l.length
+  const ok = Array.isArray(l) && l.length > 1 && l.length <= MAX_PIECES && l.every(isRect) && Array.isArray(m.panels) && m.panels.length === l.length
     && z && typeof z.width === 'number' && typeof z.height === 'number' && z.width > 0 && z.height > 0;
   return ok ? { layout: l, size: { width: z.width, height: z.height } } : {};
 }
