@@ -278,7 +278,8 @@ export async function readPsdMaster(file: File, panelCount: number): Promise<Rea
     const [l, t, r, b] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
     corners = main ? quadOf(main.leaf.layer) : [[l, t], [r, t], [r, b], [l, b]];
   } else {
-    if (panelCount > 1) throw new Error(`This screen has ${panelCount} panels: the PSD needs a smart object per panel, named “Screen P1” to “Screen P${panelCount}”.`);
+    // Panels that run together as one band (a curved food-court screen) can be one "Screen": the ad goes across all of them.
+    if (panelCount > 1) notes.push(`The ${panelCount} panels are placed as one screen, the ad running across them. For each panel apart, name the layers “Screen P1” to “Screen P${panelCount}”.`);
     corners = quadOf((main ?? copyLayers[0]).leaf.layer);
   }
   const copies = (main || panelLayers.length ? copyLayers : copyLayers.slice(1)).map((s) => quadOf(s.leaf.layer));

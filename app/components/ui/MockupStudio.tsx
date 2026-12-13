@@ -277,7 +277,22 @@ export function MockupStudio({
     return { x: (box.w - w) / 2, y: (box.h - h) / 2, w, h };
   }, [photo, box]);
 
-  const ratioOf = useCallback((q: [XY, XY, XY, XY]) => screenRatio ?? quadRatio(q), [screenRatio]);
+  /*
+   * The screen's size the way it stands in the photo. Some specs give the size
+   * the other way round (1920 × 1080 for a portrait screen); when the photo's
+   * screen is clearly the other shape, the size is turned to match, so the ad
+   * isn't squashed onto it.
+   */
+  const fitScreen = useMemo(() => {
+    if (!screen || !quad || !photo || (layout && layout.length > 1)) return screen;
+    const r = quadRatio(toPx(quad, photo.naturalWidth, photo.naturalHeight));
+    const s = screen.width / screen.height;
+    const turned = (s > 1.15 && r < 0.87) || (s < 0.87 && r > 1.15);
+    return turned ? { width: screen.height, height: screen.width } : screen;
+  }, [screen, quad, photo, layout]);
+  const fitRatio = fitScreen ? fitScreen.width / fitScreen.height : null;
+
+  const ratioOf = useCallback((q: [XY, XY, XY, XY]) => fitRatio ?? quadRatio(q), [fitRatio]);
 
   /* The artwork cut into the screen's panels, for panel by panel. */
   const crops = useMemo(
@@ -302,9 +317,16 @@ export function MockupStudio({
           screenOutline(q, c).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
           ctx.closePath();
           ctx.clip();
-          ctx.globalAlpha = 0.14;
-          ctx.globalCompositeOperation = 'screen';
-          ctx.drawImage(img, 0, 0, W, H);
+          // A soft sheen from the top corner: light on glass, not the photo's old ad.
+          const xs = q.map((p) => p.x), ys = q.map((p) => p.y);
+          const x0 = Math.min(...xs), y0 = Math.min(...ys), x1 = Math.max(...xs), y1 = Math.max(...ys);
+          const g = ctx.createLinearGradient(x0, y0, x1, y1);
+          g.addColorStop(0, 'rgba(255,255,255,0.22)');
+          g.addColorStop(0.42, 'rgba(255,255,255,0.06)');
+          g.addColorStop(0.43, 'rgba(255,255,255,0)');
+          g.addColorStop(1, 'rgba(255,255,255,0)');
+          ctx.fillStyle = g;
+          ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
           ctx.restore();
         }
       }
@@ -644,14 +666,14 @@ export function MockupStudio({
     }
   };
 
-  const adSize = screen ?? { width: 1920, height: 1080 };
+  const adSize = fitScreen ?? { width: 1920, height: 1080 };
   const refit = async () => {
     const ad = await refitLastAd(adSize.width, adSize.height);
     if (ad) setArtwork({ image: ad.image, width: ad.image.naturalWidth, height: ad.image.naturalHeight, name: ad.name, blob: ad.blob });
   };
 
   const artRatio = art ? art.width / art.height : null;
-  const mismatch = art && screen && artRatio && screenRatio ? Math.abs(artRatio - screenRatio) / screenRatio > 0.04 : false;
+  const mismatch = art && fitScreen && artRatio && fitRatio ? Math.abs(artRatio - fitRatio) / fitRatio > 0.04 : false;
   const shape = (r: number) => (r > 1.05 ? 'landscape' : r < 0.95 ? 'portrait' : 'square');
   const btn = 'inline-flex h-10 items-center justify-center rounded-full px-4 text-body-sm font-semibold';
 
@@ -726,7 +748,7 @@ export function MockupStudio({
           <div>
             <span className="text-label-md font-semibold uppercase text-accent">Mock-up studio</span>
             <h2 className="text-body-lg font-semibold text-fg">{title}</h2>
-            {screen ? <p className="text-body-sm text-fg-muted">Screen: {screen.width} × {screen.height} px, {shape(screen.width / screen.height)}</p> : null}
+            {fitScreen ? <p className="text-body-sm text-fg-muted">Screen: {fitScreen.width} × {fitScreen.height} px, {shape(fitScreen.width / fitScreen.height)}</p> : null}
           </div>
 
           <section className="flex flex-col gap-2" aria-labelledby="mk-art">
@@ -791,9 +813,9 @@ export function MockupStudio({
             {mismatch && art?.blob && hasLastAd() ? (
               <button type="button" onClick={() => void refit()} className={`${btn} border border-border-strong text-fg hover:border-fg`}>Fit the AI ad to this screen’s shape</button>
             ) : null}
-            {mismatch && art && screen && !art.blob ? (
+            {mismatch && art && fitScreen && !art.blob ? (
               <p className="rounded-xl bg-warning-bg px-3 py-2 text-[12.5px] text-warning-fg">
-                Your artwork is {shape(art.width / art.height)} ({art.width} × {art.height}); this screen is {shape(screen.width / screen.height)} ({screen.width} × {screen.height}). It’s {fit === 'fill' ? 'cropped' : 'shown with black bars'} here. For the campaign, supply it at the screen’s size{templateHref ? <>: <a href={templateHref} className="font-semibold underline">get the template</a></> : ''}.
+                Your artwork is {shape(art.width / art.height)} ({art.width} × {art.height}); this screen is {shape(fitScreen.width / fitScreen.height)} ({fitScreen.width} × {fitScreen.height}). It’s {fit === 'fill' ? 'cropped' : 'shown with black bars'} here. For the campaign, supply it at the screen’s size{templateHref ? <>: <a href={templateHref} className="font-semibold underline">get the template</a></> : ''}.
               </p>
             ) : null}
             {art ? <p className="text-[12px] text-fg-subtle">Your artwork stays loaded: open any other screen photo and choose “Mock up your brand” to see it there. Remove it to start again.</p> : null}

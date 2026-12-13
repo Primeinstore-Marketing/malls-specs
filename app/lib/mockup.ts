@@ -183,6 +183,29 @@ export function screenOutline(quad: readonly [XY, XY, XY, XY], curve = 0, steps 
   return out;
 }
 
+const AVERAGES = new WeakMap<object, string>();
+/** The artwork's average colour (as a CSS colour), worked out once per image. */
+function averageColour(art: Artwork): string {
+  const key = art.image as object;
+  const known = AVERAGES.get(key);
+  if (known) return known;
+  let colour = '#000';
+  try {
+    const c = document.createElement('canvas');
+    c.width = c.height = 1;
+    const x = c.getContext('2d');
+    if (x) {
+      x.drawImage(art.image, 0, 0, 1, 1);
+      const [r, g, b] = x.getImageData(0, 0, 1, 1).data;
+      colour = `rgb(${r},${g},${b})`;
+    }
+  } catch {
+    /* A tainted image can't be read: black. */
+  }
+  AVERAGES.set(key, colour);
+  return colour;
+}
+
 /** Draws one triangle of the image (s0–s2, image pixels) onto d0–d2, clipped, a hair larger so neighbours meet without seams. */
 function triangle(ctx: CanvasRenderingContext2D, img: CanvasImageSource, s: readonly [XY, XY, XY], d: readonly [XY, XY, XY]) {
   const cx = (d[0].x + d[1].x + d[2].x) / 3;
@@ -261,6 +284,17 @@ export function drawArtwork(ctx: CanvasRenderingContext2D, art: Artwork, quad: r
     screenOutline(quad, curve).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
     ctx.closePath();
     ctx.fillStyle = '#000';
+    ctx.fill();
+    ctx.restore();
+  }
+  if (fit === 'fill') {
+    // Under the artwork, its average colour: where the triangles meet, that shows
+    // through instead of the photo's old ad.
+    ctx.save();
+    ctx.beginPath();
+    screenOutline(quad, curve).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+    ctx.closePath();
+    ctx.fillStyle = averageColour(art);
     ctx.fill();
     ctx.restore();
   }

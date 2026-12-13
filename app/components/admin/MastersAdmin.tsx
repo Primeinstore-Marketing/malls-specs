@@ -1,7 +1,10 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useLiveData } from '@/lib/liveData';
+import Link from 'next/link';
+import { getAssets } from '@/lib/catalogue';
+import { screenPhotos } from '@/lib/insights';
+import { specHref, useLiveData } from '@/lib/liveData';
 import { getMalls } from '@/lib/malls';
 import { masterFor, removeMasterFor, saveMasterFromPsd, subscribeMasters } from '@/lib/mockupMaster';
 import { AdminGate, primaryBtn, quietBtn } from './AdminGate';
@@ -17,6 +20,8 @@ interface Screen {
   readonly mall: string;
   readonly title: string;
   readonly panels: number;
+  /** Has a photo to make a master from. */
+  readonly photo: boolean;
 }
 
 type Status =
@@ -85,7 +90,8 @@ function Masters() {
       if (!s || s.archivedAt) continue;
       const mall = mallOf.get(s.id) ?? OTHER;
       const list = groups.get(mall) ?? [];
-      list.push({ id: s.id, mall: mall === OTHER ? '' : mall, title: s.title, panels: s.screenLayout?.panels?.length ?? 0 });
+      const photo = getAssets(s.mediaIds, catalogue).some((a) => a.kind === 'image') || screenPhotos(s.id).length > 0;
+      list.push({ id: s.id, mall: mall === OTHER ? '' : mall, title: s.title, panels: s.screenLayout?.panels?.length ?? 0, photo });
       groups.set(mall, list);
     }
     return [...groups]
@@ -95,6 +101,9 @@ function Masters() {
   const screens = useMemo(() => malls.flatMap((m) => m.screens), [malls]);
   const byId = useMemo(() => new Map(screens.map((s) => [s.id, s])), [screens]);
   const withMaster = screens.filter((s) => masterFor(s.id));
+  const missing = malls.map((m) => ({ name: m.name, screens: m.screens.filter((s) => !masterFor(s.id)) })).filter((m) => m.screens.length);
+  const missingCount = screens.length - withMaster.length;
+  const noPhoto = screens.filter((s) => !masterFor(s.id) && !s.photo).length;
 
   const [rows, setRows] = useState<Row[]>([]);
   const [running, setRunning] = useState(false);
@@ -164,7 +173,7 @@ function Masters() {
     <div className="flex flex-col gap-6 pb-24">
       <div className="flex max-w-prose flex-col gap-2">
         <p className="text-body-md text-fg-muted">
-          A screen’s Photoshop master makes every mock-up of it an exact fit: the ad goes onto the screen (or each panel) exactly, with anything in front of it kept in front. {withMaster.length} of {screens.length} screens have one.
+          A screen’s Photoshop master makes every mock-up of it an exact fit: the ad goes onto the screen (or each panel) exactly, with anything in front of it kept in front. {withMaster.length} of {screens.length} screens have one; {missingCount} don’t (listed below).
         </p>
         <p className="text-body-sm text-fg-muted">
           Drop all the PSDs in at once. Each is matched to its screen by its file name; check the matches, then upload them all. A screen that already has a master gets the new one.
@@ -278,6 +287,45 @@ function Masters() {
           </ul>
         </section>
       ) : null}
+
+      <section className="flex flex-col gap-3">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-body-lg font-semibold text-fg">Screens without a master ({missingCount})</h2>
+          {missingCount ? (
+            <p className="max-w-prose text-body-sm text-fg-muted">
+              Mock-ups of these are placed by hand.
+              {noPhoto ? ` ${noPhoto} have no photo yet: add one to the screen first, then make its master in Photoshop from the template.` : ''}
+            </p>
+          ) : null}
+        </div>
+        {missingCount ? (
+          <div className="flex flex-col gap-4">
+            {missing.map((m) => (
+              <div key={m.name} className="flex flex-col gap-1.5">
+                <h3 className="text-label-md font-semibold uppercase text-fg-muted">{m.name}</h3>
+                <ul className="flex flex-col divide-y divide-border overflow-hidden rounded-2xl border border-border bg-bg">
+                  {m.screens.map((s) => (
+                    <li key={s.id} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
+                      <span className="min-w-0 flex-1 text-body-sm font-semibold text-fg">
+                        {s.title}
+                        {s.panels > 1 ? <span className="font-normal text-fg-muted"> · {s.panels} panels</span> : null}
+                      </span>
+                      {s.photo ? null : (
+                        <span className="inline-flex h-6 items-center rounded-full bg-bg-subtle px-2.5 text-[12px] font-semibold text-fg-muted">No photo yet</span>
+                      )}
+                      <Link href={specHref(s.id)} className="text-body-sm font-semibold text-accent hover:underline">
+                        Open screen
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-body-sm text-success-fg">Every screen has a master.</p>
+        )}
+      </section>
 
       <section className="flex flex-col gap-3">
         <h2 className="text-body-lg font-semibold text-fg">Screens with a master ({withMaster.length})</h2>
