@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { api } from '@/lib/api';
+import { api, fileUrl } from '@/lib/api';
 import { cornersFor, drawArtwork, guessQuad, keepMyCorners, layoutPanels, loadImage, panelArtworks, photoId, photoPath, quadRatio, screenOutline, setSharedCorners, sharedCornersFor } from '@/lib/mockup';
 import type { Artwork, Fit, PanelRect, Quad } from '@/lib/mockup';
 import { useOptionalAdminSession } from '@/components/auth/AdminSession';
@@ -11,6 +11,8 @@ import { detectNear, detectScreens } from '@/lib/screenDetect';
 import type { Quad as PxQuad } from '@/lib/screenDetect';
 import { AdMakerPanel, hasLastAd, refitLastAd } from './AdMakerPanel';
 import { MockupToProposal } from './MockupToProposal';
+import { masterFor, readPsdMaster, setMaster, subscribeMasters } from '@/lib/mockupMaster';
+import type { MockupMaster } from '@/lib/mockupMaster';
 
 /*
  * The mock-up studio: a brand's artwork on a screen in its real photo, in
@@ -18,7 +20,9 @@ import { MockupToProposal } from './MockupToProposal';
  * from any screen photo ("Mock up your brand" in the photo viewer).
  *
  * The artwork stays loaded for the visit, so a client can open screen after
- * screen and see it on each. Corners: see lib/mockup.ts.
+ * screen and see it on each. Corners: see lib/mockup.ts. A screen with a
+ * Photoshop master (lib/mockupMaster.ts) opens on the master instead: the
+ * exact corners, with what stands in front of the screen drawn over the ad.
  */
 
 /* ---------- The artwork, kept while the visitor goes from screen to screen ---------- */
@@ -155,7 +159,17 @@ export function MockupStudio({
   const [sel, setSel] = useState(0);
   const [snapNote, setSnapNote] = useState<string | null>(null);
   const multi = Boolean(layout && layout.length > 1 && screen);
-  const [from, setFrom] = useState<'mine' | 'shared' | 'guess' | 'found' | null>(null);
+  const [from, setFrom] = useState<'mine' | 'shared' | 'guess' | 'found' | 'master' | null>(null);
+  /** The screen's Photoshop master, if an admin uploaded one; on by default. */
+  const master = useSyncExternalStore(subscribeMasters, () => masterFor(specId), () => null);
+  const [useMaster, setUseMaster] = useState(true);
+  const onMaster = Boolean(master && useMaster);
+  const photoSrc = onMaster && master ? fileUrl(master.photo) : src;
+  const [overlay, setOverlay] = useState<HTMLImageElement | null>(null);
+  const [masterBusy, setMasterBusy] = useState<string | null>(null);
+  const [masterNote, setMasterNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const psdInput = useRef<HTMLInputElement>(null);
   const [finding, setFinding] = useState<'idle' | 'busy'>('idle');
   const [found, setFound] = useState<{ quads: Quad[]; at: number; usedAi: boolean } | null>(null);
   const [making, setMaking] = useState(false);
@@ -177,6 +191,27 @@ export function MockupStudio({
   /* Load the photo, then the corners to start from. */
   useEffect(() => {
     let live = true;
+    setPhoto(null);
+    setOverlay(null);
+    setFailed(false);
+    setFound(null);
+    if (onMaster && master) {
+      Promise.all([loadImage(photoSrc), master.overlay ? loadImage(fileUrl(master.overlay)) : Promise.resolve(null)])
+        .then(([img, over]) => {
+          if (!live) return;
+          setPhoto(img);
+          setOverlay(over);
+          setQuad(master.corners);
+          setCurve(0);
+          setPanels(master.panels && layout && master.panels.length === layout.length ? master.panels : null);
+          setSel(0);
+          setFrom('master');
+        })
+        .catch(() => live && setFailed(true));
+      return () => {
+        live = false;
+      };
+    }
     loadImage(src)
       .then((img) => {
         if (!live) return;
@@ -188,6 +223,8 @@ export function MockupStudio({
           setPanels(start.placement.panels && layout && start.placement.panels.length === layout.length ? start.placement.panels : null);
           setFrom(start.from);
         } else {
+          setPanels(null);
+          setCurve(0);
           setQuad(guessQuad(img.naturalWidth, img.naturalHeight, screenRatio));
           setFrom('guess');
           // A screen of several panels isn't one rectangle: the user places it, then snaps the panels.
@@ -211,7 +248,7 @@ export function MockupStudio({
     return () => {
       live = false;
     };
-  }, [src, screenRatio, layout]);
+  }, [src, photoSrc, onMaster, master, screenRatio, layout]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -254,10 +291,13 @@ export function MockupStudio({
     (ctx: CanvasRenderingContext2D, img: HTMLImageElement, W: number, H: number, steps: number) => {
       if (!quad || !art) return;
       const shapes = panels && crops ? panels.map((p, i) => ({ q: toPx(p, W, H), c: 0, crop: crops[i] })) : [{ q: toPx(quad, W, H), c: curve, crop: null as Artwork | null }];
+      // A master's other screens show the same ad (both sides of a pillar).
+      if (onMaster && master?.copies) shapes.push(...master.copies.map((q) => ({ q: toPx(q, W, H), c: 0, crop: null as Artwork | null })));
       for (const { q, c, crop } of shapes) {
         if (crop) drawArtwork(ctx, crop, q, crop.width / crop.height, 'fill', Math.max(6, Math.round(steps / 2)), 0);
         else drawArtwork(ctx, art, q, ratioOf(q), fit, steps, c);
-        if (glare) {
+        // A master brings its own glare, over the ad.
+        if (glare && !onMaster) {
           ctx.save();
           ctx.beginPath();
           screenOutline(q, c).forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
@@ -269,8 +309,10 @@ export function MockupStudio({
           ctx.restore();
         }
       }
+      // What stands in front of the screen, from the master: people, railings, glare.
+      if (onMaster && overlay) ctx.drawImage(overlay, 0, 0, W, H);
     },
-    [quad, art, panels, crops, curve, fit, glare],
+    [quad, art, panels, crops, curve, fit, glare, onMaster, master, overlay],
   );
 
   /* Draw the preview: the photo, the artwork on the screen, and the outlines while there's no artwork, a corner is moving, or panels are being placed. */
@@ -300,7 +342,8 @@ export function MockupStudio({
       ctx.stroke();
       ctx.restore();
     };
-    if (panels && layout) {
+    // On a master the panels are exact: no outlines over the ad.
+    if (panels && layout && !(onMaster && art)) {
       panels.forEach((p, i) => {
         const q = toPx(p, view.w, view.h);
         if (!art || drag || i === sel) outline(q, 0, i === sel, !art);
@@ -322,7 +365,8 @@ export function MockupStudio({
     } else if (!art || drag) {
       outline(toPx(quad, view.w, view.h), curve, false, !art);
     }
-  }, [photo, view, quad, curve, art, drag, panels, sel, layout, paint]);
+    if (!art && onMaster && master?.copies) master.copies.forEach((q) => outline(toPx(q, view.w, view.h), 0, false, true));
+  }, [photo, view, quad, curve, art, drag, panels, sel, layout, paint, onMaster, master]);
 
   /* The magnifier while a corner is dragged: the photo, 3× around the corner. */
   useEffect(() => {
@@ -380,7 +424,7 @@ export function MockupStudio({
     if (p) setLoupe(p);
   };
   const onStageDown = (e: ReactPointerEvent) => {
-    if (!quad || !view) return;
+    if (!quad || !view || onMaster) return;
     const p = pointIn(e);
     if (!p) return;
     let target = activeQuad;
@@ -568,6 +612,62 @@ export function MockupStudio({
     setSaving('idle');
     setFound(null);
   };
+  /* The screen's Photoshop master (admins) */
+  const dropFiles = (m: MockupMaster | { photo: string; overlay: string | null }) =>
+    Promise.allSettled([m.photo, m.overlay].filter((k): k is string => Boolean(k)).map((k) => api.deleteMaster(k)));
+  const uploadPsd = async (file: File | undefined) => {
+    if (!file || !specId) return;
+    setMasterNote(null);
+    setConfirmRemove(false);
+    setMasterBusy('Reading the PSD…');
+    const sent: { photo: string; overlay: string | null } = { photo: '', overlay: null };
+    try {
+      const r = await readPsdMaster(file, layout && layout.length > 1 ? layout.length : 0);
+      setMasterBusy('Saving it for everyone…');
+      sent.photo = (await api.uploadMaster(specId, r.photo)).key;
+      sent.overlay = r.overlay ? (await api.uploadMaster(specId, r.overlay)).key : null;
+      const m: MockupMaster = {
+        photo: sent.photo,
+        overlay: sent.overlay,
+        width: r.width,
+        height: r.height,
+        corners: r.corners,
+        ...(r.panels ? { panels: r.panels } : {}),
+        ...(r.copies ? { copies: r.copies } : {}),
+        file: file.name,
+      };
+      await api.putContent(`master:${specId}`, m);
+      const old = master;
+      setMaster(specId, m);
+      setUseMaster(true);
+      if (old) void dropFiles(old);
+      const what = r.panels ? `${r.panels.length} panels` : r.copies ? `${r.copies.length + 1} screens` : 'the screen';
+      setMasterNote({ ok: true, text: `Saved for everyone: ${what}${r.overlay ? ', with what stands in front of it' : ''}.${r.notes.length ? ` ${r.notes.join(' ')}` : ''}` });
+    } catch (err) {
+      if (sent.photo) void dropFiles(sent);
+      setMasterNote({ ok: false, text: err instanceof Error ? err.message : 'The master couldn’t be saved.' });
+    } finally {
+      setMasterBusy(null);
+      if (psdInput.current) psdInput.current.value = '';
+    }
+  };
+  const removeMaster = async () => {
+    if (!specId || !master) return;
+    setMasterBusy('Removing…');
+    setMasterNote(null);
+    try {
+      await api.deleteContent(`master:${specId}`);
+      setMaster(specId, null);
+      void dropFiles(master);
+      setMasterNote({ ok: true, text: 'The master is removed. The studio is back on the photo.' });
+    } catch (err) {
+      setMasterNote({ ok: false, text: err instanceof Error ? err.message : 'The master couldn’t be removed.' });
+    } finally {
+      setMasterBusy(null);
+      setConfirmRemove(false);
+    }
+  };
+
   const adSize = screen ?? { width: 1920, height: 1080 };
   const refit = async () => {
     const ad = await refitLastAd(adSize.width, adSize.height);
@@ -605,7 +705,7 @@ export function MockupStudio({
               <div className="absolute" style={{ left: view.x, top: view.y, width: view.w, height: view.h }}>
                 <canvas
                   ref={canvas}
-                  className={`h-full w-full touch-none ${drag?.kind === 'move' ? 'cursor-grabbing' : 'cursor-grab'}`}
+                  className={`h-full w-full touch-none ${onMaster ? '' : drag?.kind === 'move' ? 'cursor-grabbing' : 'cursor-grab'}`}
                   style={{ width: view.w, height: view.h }}
                   onPointerDown={onStageDown}
                   onPointerMove={onMove}
@@ -613,7 +713,7 @@ export function MockupStudio({
                   onPointerCancel={onUp}
                   aria-label="The photo with your artwork on the screen. Drag inside the screen to move it."
                 />
-                {activeQuad && toPx(activeQuad, view.w, view.h).map((p, i) => (
+                {!onMaster && activeQuad && toPx(activeQuad, view.w, view.h).map((p, i) => (
                   <button
                     key={i}
                     type="button"
@@ -725,6 +825,22 @@ export function MockupStudio({
 
           <section className="flex flex-col gap-2" aria-labelledby="mk-corners">
             <h3 id="mk-corners" className="text-body-sm font-semibold text-fg">2. The screen’s corners</h3>
+            {onMaster && master ? (
+              <div className="flex flex-col gap-2 rounded-xl bg-success-bg px-3 py-2.5">
+                <span className="text-[12.5px] text-success-fg">
+                  <strong>Exact fit</strong> from this screen’s Photoshop master{master.panels ? `, panel by panel (${master.panels.length})` : master.copies ? ` (${master.copies.length + 1} screens)` : ''}. Anything in front of the screen stays in front of your ad.
+                </span>
+                <button type="button" onClick={() => setUseMaster(false)} className="self-start text-[12.5px] font-semibold text-accent hover:underline">
+                  Place it on the photo by hand instead
+                </button>
+              </div>
+            ) : (
+            <>
+            {master ? (
+              <button type="button" onClick={() => setUseMaster(true)} className={`${btn} border border-accent text-accent hover:bg-accent hover:text-fg-on-accent`}>
+                Use the screen’s Photoshop master (exact fit)
+              </button>
+            ) : null}
             <p className="text-[12.5px] text-fg-muted">
               {finding === 'busy'
                 ? 'Looking for the screen…'
@@ -809,6 +925,35 @@ export function MockupStudio({
               ) : null}
             </div>
             {saving === 'failed' ? <p role="alert" className="text-body-sm text-danger-fg">The corners couldn’t be saved. Check you’re signed in as an admin.</p> : null}
+            </>
+            )}
+            {admin?.isAdmin && specId ? (
+              <div className="flex flex-col gap-2 border-t border-border pt-3">
+                <input ref={psdInput} type="file" accept=".psd,image/vnd.adobe.photoshop,application/x-photoshop" className="sr-only" onChange={(e) => void uploadPsd(e.target.files?.[0] ?? undefined)} />
+                <span className="text-[12.5px] text-fg-muted">
+                  For an exact fit every time, upload this screen’s Photoshop master: the photo, with the screen as a smart object named “Screen”{layout && layout.length > 1 ? ` (here “Screen P1” to “Screen P${layout.length}”, one per panel)` : ''}. Layers above it are kept in front of the ad.
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" onClick={() => psdInput.current?.click()} disabled={Boolean(masterBusy)} className={`${btn} border border-border-strong text-fg hover:border-fg disabled:opacity-50`}>
+                    {masterBusy ?? (master ? 'Replace the PSD master' : 'Upload a PSD master')}
+                  </button>
+                  {master && !masterBusy ? (
+                    confirmRemove ? (
+                      <>
+                        <button type="button" onClick={() => void removeMaster()} className={`${btn} bg-danger-fg text-bg hover:opacity-90`}>Remove it for everyone</button>
+                        <button type="button" onClick={() => setConfirmRemove(false)} className={`${btn} border border-border-strong text-fg hover:border-fg`}>Keep it</button>
+                      </>
+                    ) : (
+                      <button type="button" onClick={() => setConfirmRemove(true)} className={`${btn} text-danger-fg hover:underline`}>Remove the master</button>
+                    )
+                  ) : null}
+                </div>
+                {master ? <span className="text-[12px] text-fg-subtle">Current master: {master.file}</span> : null}
+                {masterNote ? (
+                  <p role={masterNote.ok ? 'status' : 'alert'} className={`text-[12.5px] ${masterNote.ok ? 'text-success-fg' : 'text-danger-fg'}`}>{masterNote.text}</p>
+                ) : null}
+              </div>
+            ) : null}
           </section>
 
           <section className="flex flex-col gap-2" aria-labelledby="mk-look">
@@ -820,10 +965,10 @@ export function MockupStudio({
                 </button>
               ))}
             </div>
-            <label className="flex items-center gap-2 text-body-sm text-fg">
+            {onMaster ? null : <label className="flex items-center gap-2 text-body-sm text-fg">
               <input type="checkbox" checked={glare} onChange={(e) => setGlare(e.target.checked)} className="h-4 w-4 accent-[var(--color-accent)]" />
               Screen glare, for a real-life look
-            </label>
+            </label>}
           </section>
 
           <div className="mt-auto flex flex-col gap-2">

@@ -25,6 +25,8 @@
  * AI:      POST /ai/brief { filename, text? | file?: { name, mediaType, data }, inventory, today } -> { draft, truncated }  (signed in; Workers AI)
  *          POST /ai/screen { image: data URL } -> { box: [l, t, r, b] % | null }  (signed in; mock-up studio)
  *          POST /mockups?campaign=<id> (JPEG body) -> { key }; DELETE /mockups/<campaign>/<file>  (signed in; the campaign's owner or an admin)
+ *          POST /masters?spec=<specId> (JPEG photo or PNG overlay) -> { key }; DELETE /masters/<specId>/<file>  (admins; a screen's PSD master,
+ *          read in the browser; its corners are content "master:<specId>")
  *          POST /ai/ad { brand, offer, details?, style?, ratio } -> { headline, subline, cta, background, text, accent, side, image }  (signed in)
  * Accounts (admins): GET /accounts · POST /accounts { email, name, title, role, password }
  *          PATCH /accounts/:id { name?, title?, role?, disabled?, password?, approve? }
@@ -760,6 +762,37 @@ async function deleteMockup(request: Request, env: Env, url: URL): Promise<Respo
   return json({ ok: true });
 }
 
+// ── PSD masters: a screen's photo and what stands in front of it ──────
+
+const MAX_MASTER_BYTES = 24 * 1024 * 1024;
+const MASTER_FILE = /^[0-9a-f-]{36}\.(jpg|png)$/;
+const MASTER_SPEC = /^spec-[a-z0-9-]{1,100}$/;
+
+async function postMaster(request: Request, env: Env, url: URL): Promise<Response> {
+  const admin = await requireAdmin(request, env);
+  const spec = url.searchParams.get('spec') ?? '';
+  if (!MASTER_SPEC.test(spec)) throw new HttpError(400, 'Invalid screen.');
+  const type = (request.headers.get('Content-Type') ?? '').split(';')[0].trim();
+  const ext = type === 'image/jpeg' ? 'jpg' : type === 'image/png' ? 'png' : null;
+  if (!ext) throw new HttpError(415, 'Send the photo as a JPEG or the overlay as a PNG.');
+  const body = await request.arrayBuffer();
+  if (!body.byteLength) throw new HttpError(400, 'The picture is empty.');
+  if (body.byteLength > MAX_MASTER_BYTES) throw new HttpError(413, 'The picture is too big (24 MB at most).');
+  const key = `masters/${spec}/${crypto.randomUUID()}.${ext}`;
+  await kvFileStore(env.FILES).put(key, body, type, ext === 'jpg' ? 'photo.jpg' : 'overlay.png');
+  await audit(env, admin, 'master.upload', key);
+  return json({ key }, 201);
+}
+
+async function deleteMaster(request: Request, env: Env, url: URL): Promise<Response> {
+  const admin = await requireAdmin(request, env);
+  const [, , spec = '', file = ''] = url.pathname.split('/').map(safeDecodePart);
+  if (!MASTER_SPEC.test(spec) || !MASTER_FILE.test(file)) throw new HttpError(400, 'Invalid master file.');
+  await kvFileStore(env.FILES).remove(`masters/${spec}/${file}`);
+  await audit(env, admin, 'master.delete', `masters/${spec}/${file}`);
+  return json({ ok: true });
+}
+
 function safeDecodePart(s: string) {
   try {
     return decodeURIComponent(s);
@@ -1442,6 +1475,8 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (resource === 'ai' && id === 'screen' && method === 'POST') return postFindScreen(request, env);
   if (resource === 'mockups' && !id && method === 'POST') return postMockup(request, env, url);
   if (resource === 'mockups' && id && method === 'DELETE') return deleteMockup(request, env, url);
+  if (resource === 'masters' && !id && method === 'POST') return postMaster(request, env, url);
+  if (resource === 'masters' && id && method === 'DELETE') return deleteMaster(request, env, url);
   if (resource === 'ai' && id === 'ad' && method === 'POST') return postMakeAd(request, env);
 
   if (resource === 'requests') {
