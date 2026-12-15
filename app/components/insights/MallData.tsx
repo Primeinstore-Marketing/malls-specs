@@ -63,7 +63,7 @@ function Health() {
                 <td className="whitespace-nowrap px-3 py-2 text-right">
                   <Link href={`/insights/mall?id=${m.id}`} className="text-accent hover:underline">Insights</Link>
                   {' · '}
-                  <Link href={`/insights/one-pager?id=${m.id}`} className="text-accent hover:underline">One-pager</Link>
+                  <Link href={`/insights/one-pager?id=${m.id}&from=data`} className="text-accent hover:underline">One-pager</Link>
                 </td>
               </tr>
             ))}

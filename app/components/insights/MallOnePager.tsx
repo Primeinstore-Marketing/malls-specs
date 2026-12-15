@@ -216,7 +216,7 @@ function PickMall() {
       {malls.length ? (
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
           {malls.map((m) => (
-            <Link key={m.id} href={`/insights/one-pager?id=${m.id}`} className="group flex items-center justify-between gap-3 rounded-xl border border-border bg-bg px-4 py-3 hover:border-accent">
+            <Link key={m.id} href={`/insights/one-pager?id=${m.id}&from=list`} className="group flex items-center justify-between gap-3 rounded-xl border border-border bg-bg px-4 py-3 hover:border-accent">
               <span className="flex min-w-0 flex-col">
                 <strong className="truncate text-body-md font-semibold text-fg">{mallName(m)}</strong>
                 <span className="truncate text-body-sm text-fg-muted">{mallArea(m)}</span>
@@ -233,7 +233,10 @@ function PickMall() {
 }
 
 
-function OnePager({ id }: { id: string }) {
+/** Where the sales person came from, so the back link returns there. */
+type From = 'mall' | 'list' | 'data';
+
+function OnePager({ id, from }: { id: string; from: From }) {
   const m = deckMall(id);
   useDocumentTitle(m ? `${mallName(m)} – Primedia Malls fact sheet` : null);
   const [making, setMaking] = useState<'idle' | 'busy' | 'failed'>('idle');
@@ -254,10 +257,17 @@ function OnePager({ id }: { id: string }) {
       <style>{`@media print { @page { size: 13.333in 7.5in; margin: 0; } html, body { background: #fff !important; } .op-frame { height: auto !important; } .op-scale { transform: none !important; } .op-sheet { break-inside: avoid; } }`}</style>
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
         <div className="flex flex-col gap-1">
-          <span className="flex gap-3 text-body-sm font-semibold text-fg-muted">
-            <Link href={`/insights/mall?id=${m.id}`} className="hover:text-fg">← {mallName(m)}</Link>
-            <Link href="/insights/one-pager" className="hover:text-fg">Another mall</Link>
-          </span>
+          <nav aria-label="Back" className="flex flex-wrap gap-x-4 gap-y-1 text-body-sm font-semibold">
+            {from === 'list' ? (
+              <Link href="/insights/one-pager" className="text-accent hover:underline">← All malls</Link>
+            ) : from === 'data' ? (
+              <Link href="/insights/data" className="text-accent hover:underline">← Mall data</Link>
+            ) : (
+              <Link href={`/insights/mall?id=${m.id}`} className="text-accent hover:underline">← {mallName(m)}</Link>
+            )}
+            {from !== 'mall' ? <Link href={`/insights/mall?id=${m.id}`} className="text-fg-muted hover:text-fg">{mallName(m)}’s insights</Link> : null}
+            {from !== 'list' ? <Link href="/insights/one-pager" className="text-fg-muted hover:text-fg">Another mall</Link> : null}
+          </nav>
           <h1 className="text-display-sm text-fg">One-pager</h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -282,6 +292,9 @@ function OnePager({ id }: { id: string }) {
 }
 
 export function MallOnePager() {
-  const id = useSearchParams().get('id') ?? '';
-  return <RequireSignIn what="the mall one-pager">{() => (id ? <OnePager id={id} /> : <PickMall />)}</RequireSignIn>;
+  const params = useSearchParams();
+  const id = params.get('id') ?? '';
+  const f = params.get('from');
+  const from: From = f === 'list' || f === 'data' ? f : 'mall';
+  return <RequireSignIn what="the mall one-pager">{() => (id ? <OnePager id={id} from={from} /> : <PickMall />)}</RequireSignIn>;
 }
