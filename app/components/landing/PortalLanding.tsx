@@ -18,18 +18,18 @@ import { useAuthDialog } from '@/components/auth/AuthDialogContext';
 const STEPS = [
   CLIENT_REQUESTS
     ? ['Tell us what you need', 'Plan it here (malls, screens and dates) and send it to sales, or email your account manager your brief or booking sheet: Excel, PDF, Word or PowerPoint.']
-    : ['Tell us what you need', 'Email your account manager your brief or booking sheet: Excel, PDF, Word or PowerPoint. Who you want to reach, when, and your budget is enough to start.'],
-  ['Get your proposal', 'One link, no account needed: the screens we suggest in each mall, who shops there and, if you asked, the prices. View it as slides and download it as PowerPoint.'],
-  ['Approve, change or decline', 'Approve in one click, tell your account manager what to change, or decline with a reason. They see your answer straight away.'],
-  ['Get your site list and send the artwork', 'Once booked, your site list shows every site, how many creatives to make, their sizes and the After Effects template for each. Send them before the campaign starts.'],
+    : ['Tell us what you need', 'Email your account manager your brief or booking sheet: Excel, PDF, Word, PowerPoint or even a screenshot. Who you want to reach, when, and your budget is enough to start.'],
+  ['Get your proposal', 'One link, no account needed: the screens we suggest in each mall, who shops there, mock-ups of your ad on the screens and, if you asked, the prices. View it as slides; download it as PowerPoint and the rate card as Excel.'],
+  ['Approve, change or decline', 'Approve in one click; ask for changes, or make them yourself (remove screens, add screens, move the dates); or decline with a reason. Your account manager sees your answer straight away.'],
+  ['Get your site list and send the artwork', 'Once you approve, your account manager confirms the booking and sends your site list: every site, how many creatives to make, their sizes, and the spec sheet and After Effects template for each. Send the artwork before the campaign starts.'],
 ] as const;
 
 /** The four groups the site serves, each with its way in. Matches Phase 5 — Portal UX Design, section 2. */
 const AUDIENCES = [
-  ['Visitors', 'Designers, agencies and studios: find any mall screen, check its size and download its spec sheet and After Effects template. No sign-in needed.'],
-  ['Sales', 'Primedia account managers: build a proposal, a site list or a rate card in minutes. Pick screens or upload the client’s brief, see who shops at each mall, add prices and send the client one link.'],
-  ['Clients', CLIENT_REQUESTS ? 'Brands and agencies: plan a campaign and send it to sales. Then open the one link we send you to view, download and approve your proposal, site list or rate card.' : 'Brands and agencies: open the one link we send you to view, download and approve your proposal, site list or rate card. No account needed.'],
-  ['Admin', 'Primedia staff: keep the malls, screens, specs, pictures, shopper data, photo rights and accounts up to date.'],
+  ['Visitors', 'Designers, agencies and studios: find any mall screen by search or on the map, check its size and download its spec sheet and After Effects template. No sign-in needed.'],
+  ['Sales', 'Primedia account managers: upload the client’s brief or pick screens, and build a proposal, site list, rate card or one-pager in minutes, with who shops at each mall and mock-ups of the client’s ad. Send the client one link.'],
+  ['Clients', CLIENT_REQUESTS ? 'Brands and agencies: plan a campaign and send it to sales. Then open the one link we send you to view, download and approve your proposal, site list or rate card.' : 'Brands and agencies: open the one link your account manager sends to view and download your proposal, site list or rate card, then approve it, change it or decline it. No account needed.'],
+  ['Admin', 'Primedia staff: keep the malls, screens, specs, pictures, shopper data, clients, photo rights, mock-up Photoshop masters and accounts up to date.'],
 ] as const;
 
 export function PortalLanding() {
